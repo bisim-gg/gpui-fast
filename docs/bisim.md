@@ -11,16 +11,18 @@ naming it by its full path (`crate::bisim::bidi::...`).
 
 Where it differs from gpui-fast's rules: porting Zed's pull requests changes
 upstream code in place (`direct_write.rs`, `line.rs`, `line_layout.rs`), and
-there is a little new public API, listed below. `script/check-upstream`
-therefore fails on this branch; the violations it reports are the entries of
-this page. When this page was written it reported 20: the nine files Bisim
-adds (`bisim/` in `gpui` and `gpui_windows`, and the example), and eleven
-changed files, from the hooks that name `bisim` rather than `fast` to the
-ported pull requests in `direct_write.rs`, `line.rs` and `line_layout.rs`,
-and `div.rs` and `window.rs` going one and two lines over their allowlisted
-budgets. Run it as `PYTHONIOENCODING=utf-8 python script/check-upstream` on
-Windows: its report prints Persian test strings, which the console's code
-page cannot.
+there is a little new public API, listed below.
+
+`script/check-upstream` knows Bisim's code: it treats `src/bisim/` as it
+treats `src/fast/` (never compared, held to the same `use` and glob rules),
+takes `examples/bisim_*.rs` as ours, and takes a hunk that names `bisim` as a
+hook, as one naming `fast`, held to the same size, its lines counted in a
+`bisim` column apart from gpui-fast's allow-listed budgets. What it still
+reports are the ported pull requests, which are not hooks: `direct_write.rs`
+(#67281), `line_layout.rs` (#67281's `LineLayout::split_at`) and `line.rs`
+(#57240's decoration walk and #67281's test). Run it as
+`PYTHONIOENCODING=utf-8 python script/check-upstream` on Windows: its report
+prints Persian test strings, which the console's code page cannot.
 
 ## What it does
 
@@ -33,7 +35,23 @@ page cannot.
   with a right-to-left base direction on every platform, by shaping it inside a
   right-to-left embedding (U+202B ... U+200F U+202C) whose control characters
   are then taken out of the result. Neutral characters ("!", brackets, spaces)
-  land where a right-to-left reader expects, and brackets mirror.
+  land where a right-to-left reader expects, and brackets mirror. A line's
+  runs, and each run's glyphs, are then put in visual order: DirectWrite hands
+  a right-to-left paragraph's runs over in logical order.
+- **Forced base direction** (`bisim::text_direction`): `.text_direction(...)`
+  (`TextDirection::{Auto, Ltr, Rtl}`, like HTML's `dir`, inherited) forces the
+  base direction of an element's text: code, phone numbers, URLs. A forced
+  left-to-right line that would read right to left by itself is shaped in a
+  left-to-right embedding (U+202A ... U+200E U+202C), a forced right-to-left one
+  in a right-to-left embedding. Shaping happens away from the element (in a
+  measurement, or through `WindowTextSystem`), so the direction reaches the
+  shaper through a thread-local: `fast::text`'s measurement sets it from the
+  style it measures in, and `Window::with_text_style` from each refinement that
+  sets one, so an element shaping in its own prepaint or paint gets the
+  direction of the elements around it. A line whose forced direction differs
+  from its own skips the line layout cache, whose key is the text alone (fast's
+  recent-shapes cache still answers it, keyed by the embedded text), and is
+  noted beside the line for caret mapping.
 - **Caret mapping** (Zed PR #57239, closed unmerged upstream): caret stops for
   every character boundary, computed from the glyphs and the text, back
   `ShapedLine::{index_for_x, closest_index_for_x, x_for_index}`, the new
@@ -44,7 +62,17 @@ page cannot.
   `WrappedLine` reaches through `Deref`, so upstream's call sites get them
   without a change. A bare `LineLayout` has no text and keeps upstream's
   glyph walk. Text without right-to-left characters answers exactly as
-  upstream does.
+  upstream does. Where runs meet and several boundaries share an x, the
+  character between two x positions is taken from the pair of boundaries one
+  character apart (#57239 took the first of each, which can be a run's other
+  end).
+- **Caret stops kept per line** (`bisim::line_notes`): computed the first time
+  a line is asked, and kept beside the line's `Arc` (keyed by its address with
+  a `Weak` to it, so no other line can take the address while the note lives),
+  with a fingerprint of the text and layout they were computed for. Lines from
+  the line layout cache are shared across frames, so an input asking for
+  caret positions in a loop computes them once. Notes on lines no longer alive
+  are dropped as the table grows.
 - **Splitting** (#57239): `ShapedLine::split_at` keeps both halves in visual
   order when the line holds right-to-left text; a line in logical order still
   splits as upstream does.
@@ -61,25 +89,37 @@ page cannot.
   index instead of walking the decoration runs in glyph order. Bisim kept the
   underline handler's byte range (newer than #57240) and gpui-fast's glyph
   painting hooks.
+- **Hit testing aligned text** (`bisim::text_hit`): a line is painted at an
+  offset its alignment gives each row, which upstream's hit testing never took
+  off; with Persian aligned right by default, a click on a link in a wide or
+  wrapped Persian message missed. What decides the alignment is noted per
+  `TextLayout` as the text prepaints, and `TextLayout::index_for_position` and
+  `position_for_index` take each row's offset off and add it back. The
+  hitboxes `fast::interactive_text` lays over clickable ranges (the hand
+  cursor) are shifted the same way, and in a line that reorders are found
+  from the caret stops a click maps by.
 - **Layout direction** (`bisim::direction`, ours): a window
   (`Window::set_layout_direction`) or an element subtree (`.rtl()`, `.ltr()`)
   lays out right to left, mirrored the way rtlcss mirrors a stylesheet. Flex
   rows and grid columns run right to left through Taffy's `direction`; the
   left and right sides of padding, margin, inset and border widths swap, as do
-  the corner radii and box shadow offsets; an `anchored` element attached to
-  a target or placed at a point anchors to the mirrored corner, and one placed
-  where it is laid out keeps its anchor, since its layout is mirrored
-  already. Direction is inherited like CSS
-  `direction`: it rides in the text style, so deferred draws, retained views
-  and splices carry it with no change of their own, and changing the window's
-  direction redraws the window. `.ltr()` keeps a subtree (media controls, a
-  waveform) left to right in a right-to-left window. Glyphs and images are
-  never mirrored.
+  the corner radii and box shadow offsets. This reaches `div`, `img`, `svg` and
+  `uniform_list` (their style goes through `Interactivity::compute_style`),
+  `list` (whose own style, padding included, is mirrored where it is computed)
+  and `anchored`'s own node. An `anchored` element attached to a target or
+  placed at a point anchors to the mirrored corner, and one placed where it is
+  laid out keeps its anchor, since its layout is mirrored already. Direction is
+  inherited like CSS `direction`: it rides in the text style, so deferred
+  draws, retained views and splices carry it with no change of their own, and
+  changing the window's direction redraws the window. `.ltr()` keeps a subtree
+  (media controls, a waveform) left to right in a right-to-left window. Glyphs
+  and images are never mirrored.
 - **Alignment** (`bisim::direction::line_align`): `TextAlign::Left`, the
   default, is the start of the paragraph: the side its first strong character
   reads from (`dir="auto"` with `text-align: start`, as Bisim's web app styles
-  messages), so a Persian paragraph aligns right even in a left-to-right
-  window and an English one left even in a right-to-left window. Text with no
+  messages; decided with the lead), so a Persian paragraph aligns right even in
+  a left-to-right window and an English one left even in a right-to-left
+  window. A forced `text_direction` decides the start instead. Text with no
   strong character (digits, punctuation) starts where the layout does.
   `TextAlign::Right` is the end of the layout direction and mirrors to the
   left in a right-to-left subtree.
@@ -88,22 +128,27 @@ page cannot.
 
 All of it exported from `gpui.rs` or defined in `bisim/`:
 
-- `gpui::LayoutDirection { Ltr, Rtl }`.
+- `gpui::LayoutDirection { Ltr, Rtl }`, `gpui::TextDirection { Auto, Ltr, Rtl }`.
 - `Window::set_layout_direction`, `Window::layout_direction`.
-- `Styled::rtl`, `Styled::ltr`.
+- `Styled::rtl`, `Styled::ltr`, `Styled::text_direction`.
 - `TextStyle::direction: Option<LayoutDirection>` (inherited; `None` is the
-  window's), and through `Refineable` `TextStyleRefinement::direction`.
+  window's) and `TextStyle::text_direction: TextDirection` (inherited,
+  `Auto` by default), and through `Refineable` the same two on
+  `TextStyleRefinement`.
 - `Style::direction: LayoutDirection` (the direction an element lays its
   children out in, resolved from the text style when its style is computed),
   and `StyleRefinement::direction`.
 - `ShapedLine::x_ranges_for_range`, `ShapedLine::paragraph_direction`,
-  `WrappedLine::x_ranges_for_range`, `WrappedLine::paragraph_direction`, and
-  the bidi-aware shadows listed above.
+  `WrappedLine::x_ranges_for_range`, `WrappedLine::paragraph_direction` (the
+  base a line was shaped with, forced or its own), and the bidi-aware shadows
+  listed above.
 
 `LineLayout`, `ShapedRun` and `ShapedGlyph` keep upstream's fields: GPUI Kit
 builds them with exhaustive struct literals (`tab_stops.rs`, `inline.rs`), so
-a new field there would break it. `TextStyle` and `Style` gained a field each;
-GPUI Kit builds those with `..Default::default()` only.
+a new field there would break it; what Bisim keeps about a line lives beside
+it (`bisim::line_notes`). `TextStyle` and `Style` gained fields; GPUI Kit
+builds those with `..Default::default()` only. GPUI Kit 0.11.0 compiles
+against this branch with its `gpui-fast` feature.
 
 ## Upstream files changed, and why
 
@@ -112,24 +157,29 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | File | Change | Why |
 |---|---|---|
 | `crates/gpui_windows/src/direct_write.rs` | Zed PR #67281 verbatim: `DrawGlyphRun`, `StringIndexConverter`, `glyph_utf16_start_indices`, tests; `ClusterAnalyzer` removed | RTL runs were drawn reversed. Expect conflicts until upstream merges #67281, then take upstream's. |
-| `crates/gpui/src/text_system/line_layout.rs` | #67281's `LineLayout::split_at` partition; two hooks: `layout_line` shapes through `bisim::bidi::shape_line`, `layout_wrapped_line` passes the result through `bisim::bidi::wrap_logically` | base direction and logical wrapping |
+| `crates/gpui/src/text_system/line_layout.rs` | #67281's `LineLayout::split_at` partition; hooks: `layout_line` shapes through `bisim::bidi::shape_line`, `layout_wrapped_line` passes the result through `bisim::bidi::wrap_logically`, and both first hand a line with a forced direction to `bisim::bidi::forced_line` / `forced_wrapped`; `apply_force_width_to_layout` is `pub(crate)` | base direction, logical wrapping, forced direction |
 | `crates/gpui/src/text_system/line.rs` | #67281's test; `paint_line` and `paint_line_background` decorate by glyph index (#57240, an in-place rewrite of their decoration code); `ShapedLine::split_at` splits through `bisim::bidi::split_layout`; four one-line hooks resolve the alignment through `bisim::direction::line_align` | decorations and alignment |
-| `crates/gpui/src/style.rs` | `Style::direction` and `TextStyle::direction` with their defaults | direction, inherited through the text style |
-| `crates/gpui/src/styled.rs` | `Styled::rtl`, `Styled::ltr`, forwarding to `bisim::direction::set` | public API |
+| `crates/gpui/src/style.rs` | `Style::direction`, `TextStyle::direction` and `TextStyle::text_direction`, with their defaults | direction, inherited through the text style |
+| `crates/gpui/src/styled.rs` | `Styled::rtl`, `Styled::ltr`, `Styled::text_direction`, forwarding to `bisim::direction::set` and `bisim::text_direction::set` (allow-listed, one hunk of 15 lines) | public API |
 | `crates/gpui/src/elements/div.rs` | `compute_style_internal` ends with `bisim::direction::mirror_style` | mirrors every element style once, for layout and paint alike |
+| `crates/gpui/src/elements/list.rs` | `bisim::direction::mirror_style` after each of the three places `List` computes its style | the list's padding and node mirror |
+| `crates/gpui/src/elements/anchored.rs` | `pub(crate)` on `anchor`, `placement`, `offset` and `Placement`; `request_layout` calls `bisim::direction::mirror_anchored` and mirrors its own node's style (`bisim::direction::mirrored`) | anchored corners flip |
+| `crates/gpui/src/elements/text.rs` | `TextLayout::wrapped_text` takes each row's first byte from `bisim::bidi::wrap_boundary_index`; `index_for_position` and `position_for_index` go through `bisim::text_hit::unaligned` and `position` | logical rows; alignment in hit testing |
 | `crates/gpui/src/taffy.rs` | the Taffy style's `direction` from `bisim::direction::taffy_direction` | flex rows and grid columns run right to left |
 | `crates/gpui/src/fast/layout.rs` | `layout_fingerprint` hashes the direction (`bisim::direction::hash_direction`) | retained layout nodes see a direction change |
-| `crates/gpui/src/window.rs` | `Window::bisim_direction` field (`bisim::direction::WindowDirection`) and its initial value | the window's direction, and whether any element set one (until one does, the direction is read without resolving the text style, so a window that never mirrors pays nothing) |
-| `crates/gpui/src/elements/anchored.rs` | `pub(crate)` on `anchor`, `placement`, `offset` and `Placement`; `request_layout` calls `bisim::direction::mirror_anchored` | anchored corners flip |
-| `crates/gpui/src/elements/text.rs` | `TextLayout::wrapped_text` takes each row's first byte from `bisim::bidi::wrap_boundary_index` | a logically wrapped row's boundary glyph is its leftmost, not its first character |
-| `crates/gpui/src/gpui.rs` | `mod bisim;` and `pub use bisim::direction::LayoutDirection;` | module and public type |
+| `crates/gpui/src/fast/text.rs` | `measure_text` shapes under the measured style's `text_direction` (`bisim::text_direction::ShapingDirection`); `shapes_as` compares it (`shapes_alike`); `prepaint_text` notes the alignment (`bisim::text_hit::note_alignment`) | forced direction; hit testing |
+| `crates/gpui/src/fast/interactive_text.rs` | `insert_clickable_hitboxes` lays its stretches through `bisim::text_hit::clickable_stretches` | the hand shows over a link where it is painted |
+| `crates/gpui/src/window.rs` | `Window::bisim_direction` field (`bisim::direction::WindowDirection`) and its initial value; `with_text_style` shapes under the refinement's `text_direction` while it is pushed | the window's direction, and whether any element set one (until one does, the direction is read without resolving the text style, so a window that never mirrors pays nothing); forced direction for elements that shape themselves |
+| `crates/gpui/src/gpui.rs` | `mod bisim;` and `pub use` of `LayoutDirection` and `TextDirection` | module and public types |
 | `crates/gpui/Cargo.toml` | `unicode-bidi` dependency (already a workspace dependency of `gpui_wgpu`) | UAX #9 |
 | `crates/gpui_windows/src/gpui_windows.rs` | `mod bisim;` (tests against DirectWrite only) | tests |
-| `Cargo.lock` | `unicode-bidi` for `gpui`, and the `gpui-pre-*` compat versions the `bisim` branch's last commit bumped without updating the lock | build |
+| `script/check-upstream`, `script/upstream-allowlist` | `bisim/` treated as `fast/`, `bisim` hooks counted apart; an allow-list entry for `styled.rs` | the check reports only the ported pull requests |
+| `Cargo.lock` | `unicode-bidi` for `gpui` | build |
 
 New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
-`direction.rs`, `tests/`), `crates/gpui_windows/src/bisim/mod.rs`,
-`crates/gpui/examples/bisim_rtl.rs` and this page.
+`direction.rs`, `line_notes.rs`, `text_direction.rs`, `text_hit.rs`, `tests/`),
+`crates/gpui_windows/src/bisim/mod.rs`, `crates/gpui/examples/bisim_rtl.rs`
+and this page.
 
 ## When merging gpui-fast or Zed
 
@@ -138,63 +188,82 @@ New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
 - `line.rs`, `paint_line` and `paint_line_background`: upstream's decoration
   walk was replaced by a per-glyph lookup. Port any change upstream makes to
   how runs are decorated onto the lookup (`bisim::decorations`).
-- `line_layout.rs`, `layout_line` and `layout_wrapped_line`: keep the two
-  `crate::bisim::bidi` hooks around upstream's shaping and wrapping.
+- `line_layout.rs`, `layout_line` and `layout_wrapped_line`: keep the
+  `crate::bisim::bidi` hooks at their start and around upstream's shaping and
+  wrapping.
 - gpui-fast's `docs/upstream-sync.md` step 5 (`fast/interactive_text.rs`
-  follows `LineLayout::index_for_x`) applies here too: the hand cursor's
-  hitboxes over links still follow upstream's glyph walk, not the bidi caret
-  stops, so in right-to-left text they can disagree with where a click lands.
+  follows `LineLayout::index_for_x`): for text that reorders, the stretches
+  now come from `bisim::text_hit` and follow the caret stops; text that does
+  not still goes through fast's own stretches, shifted by the row's
+  alignment, so port upstream's changes there as before.
+
+## GPUI Kit
+
+GPUI Kit 0.11.0 has a right-to-left model of its own: one application-wide
+direction (`gpui_base::LayoutDirection::global`, from the system's language
+unless the application sets it), logical style helpers (`ps`/`pe`,
+`ms`/`me`, `border_s`, `flex_row_dir`, ...) that resolve to physical sides by
+it, and components that read it (arrow keys, which side a submenu or sheet
+opens on, chevron icons). This branch mirrors physical styles instead, the
+way rtlcss does. The two must not both be on: a component written with
+GPUI Kit's logical helpers, under GPUI Kit's right-to-left direction and this
+branch's, mirrors twice and ends up left to right. Until that is settled,
+an application keeps GPUI Kit's direction left to right and sets this
+branch's (`Window::set_layout_direction`), and GPUI Kit's own direction-aware
+behaviour (arrow keys, chevrons) is then left to right; or the reverse. The
+two `LayoutDirection` types do not clash by name (GPUI Kit's is in
+`gpui_base`).
 
 ## Tests
 
 - `cargo test -p gpui --features test-support --lib bisim`: caret stops,
-  splitting, logical wrapping, decorations, alignment and mirroring (a window
-  switched to right to left and back, retained layout included). Most of the
-  caret and split tests are #57239's and #57240's, adapted. Note that
-  `cargo test -p gpui --lib` without `--features test-support` does not
-  compile on gpui-fast itself (`scene.rs` tests use `HitboxId::placeholder`,
-  which is behind that feature).
+  splitting, logical wrapping, decorations, alignment, mirroring (a window
+  switched to right to left and back, retained layout included; `list` and
+  `uniform_list` padding), forced base directions (the cache bypass, caret
+  stops and wrapping with a forced base), caret stops kept per line, and hit
+  testing (a click on a Persian link in a wide and in a wrapped
+  right-aligned paragraph; a click and the hand on a link in right-aligned
+  text in a window). Most of the caret and split tests are #57239's and
+  #57240's, adapted. Note that `cargo test -p gpui --lib` without
+  `--features test-support` does not compile on gpui-fast itself
+  (`scene.rs` tests use `HitboxId::placeholder`, which is behind that
+  feature).
 - `cargo test -p gpui_windows --lib`: #67281's tests, and `bisim::tests`
   against DirectWrite itself (a Persian paragraph's base direction, the
-  embedding taking no room, mirrored parentheses, a wrapped Persian paragraph
-  reading from its top row down).
+  embeddings taking no room and forcing either direction, mirrored
+  parentheses, a wrapped Persian paragraph reading from its top row down).
+  `platform::tests::test_clipboard` uses the desktop's clipboard and can fail
+  when something else uses it at the same time.
 - `cargo run --release --example bisim_rtl -p gpui`: a right-to-left chat
   window. `BISIM_RTL_DIRECTION=ltr` starts it left to right, and
-  `BISIM_RTL_TOGGLE_AFTER_MS=<ms>` switches it once at run time.
+  `BISIM_RTL_TOGGLE_AFTER_MS=<ms>` switches it once at run time. Clicking a
+  link in a message shows what was clicked in the header.
 
 ## Known gaps
 
-- `TextLayout::index_for_position` and `position_for_index` (the `Text`
-  element's hit testing, used by `InteractiveText` and text selection) ignore
-  the text alignment. Upstream has the same bug, but only for text an app
-  aligned right or centered; here every Persian paragraph aligns right by
-  default, so clicking a link or selecting in a wide Persian `Text` misses by
-  the alignment offset. This is worse than before for Persian and is the
-  first thing to fix for message selection.
 - For a wrapped line with right-to-left text, `WrappedLineLayout`'s
-  `unwrapped_layout` is now its rows laid end to end, each in visual order,
-  and a wrap boundary's glyph is the row's leftmost glyph, not its first
-  character. Through `WrappedLine` (its shadows) and `TextLayout::wrapped_text`
-  this is accounted for. Code that reads the `WrappedLineLayout` directly is
-  not: its own `index_for_position` and `position_for_index` (reached through
-  `TextLayout::line_layout_for_index`), the hand cursor hitboxes of
-  `fast/interactive_text.rs`, and GPUI Kit's textarea, which reads
-  `unwrapped_layout` and `wrap_boundaries` itself. GPUI Kit was checked to
-  still compile against the structs, not to behave.
-- Mirroring reaches elements whose style goes through
-  `Interactivity::compute_style_internal`: `div`, `img`, `svg` and
-  `uniform_list`. Elements that build their own `Style` (`canvas`, `list`,
-  `surface`, `anchored`'s own node, `container_query`, `image_cache`, the
-  `Text` element's node, and GPUI Kit's `positioner`, `plot` and
-  `inline_object`) are laid out left to right and keep their sides: a
-  `canvas().ml_2()` does not mirror.
-- Caret stops are computed from scratch on every caret query (a UAX #9 pass
-  and a sort per `x_for_index` call on a line with right-to-left text); an
-  input that calls them in a loop should be watched.
-- Until an element sets a direction with `.rtl()` or `.ltr()`, the window's
-  direction is read without resolving the text style; a direction pushed
-  with `Window::with_text_style` directly, without an element, is not seen
-  until some element sets one.
+  `unwrapped_layout` is its rows laid end to end, each in visual order, and a
+  wrap boundary's glyph is the row's leftmost glyph, not its first character.
+  Through `WrappedLine` (its shadows), `TextLayout` and the hitboxes this is
+  accounted for. Code that reads the `WrappedLineLayout` directly is not: its
+  own `index_for_position` and `position_for_index` (reached through
+  `TextLayout::line_layout_for_index`), and GPUI Kit's textarea, which reads
+  `unwrapped_layout` and `wrap_boundaries` itself.
+- Mirroring does not reach elements that build their own `Style` beyond
+  `list` and `anchored`: `canvas`, `surface`, `container_query`,
+  `image_cache`, the `Text` element's node (a leaf, so only its own margins
+  would matter), and GPUI Kit's `positioner`, `plot` and `inline_object`. A
+  `canvas().ml_2()` does not mirror. GPUI Kit's positioner places popovers
+  from its own global direction, not this branch's (see GPUI Kit above).
+- A forced `text_direction` reaches an element that shapes text itself (an
+  input) through `Window::with_text_style`; inside a deferred draw (a
+  popover), the direction set outside the `deferred` element is not seen
+  until an element inside sets one. It is not part of a measurement's cache
+  key beyond `fast::text`'s own comparison.
+- The fast path for the window's direction: until an element sets a direction
+  or text direction, both are read without resolving the text style; a
+  direction pushed with `Window::with_text_style` directly, without an
+  element, is not seen for layout until some element sets one.
 - An in-place `anchored` menu in a block (not flex) container sat 30px lower
   in a right-to-left window than in a left-to-right one: Taffy's static
   position for an absolute child of a right-to-left block. Observed, not
@@ -203,19 +272,10 @@ New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
   the left, where upstream's scroll offsets (never positive) cannot reach.
 - `anchored().position(point)` keeps its window point: only the anchor corner
   flips. `anchored().attach(target, corner)` mirrors fully.
-- An English paragraph in a right-to-left window aligns left, as Bisim's
-  web app shows messages (`dir="auto"` with `unicode-bidi: plaintext` and
-  `text-align: start`). The brief asked for the right edge by default; a
-  label sized to its text (a flex item without `flex_1`) is not affected,
-  but English text in a full-width box is. There is no switch to align a
-  paragraph to the layout's start instead.
-- A code editor that wants a left-to-right base for every line (a Hebrew
-  comment at the start of a line) has no switch yet; base direction is always
-  the first strong character's.
 - Truncation and `line_clamp` with an ellipsis were only checked by eye, in
   the example: a truncated Persian channel name and a Persian message
   clamped to two lines put the ellipsis on the left. Not tested otherwise.
-- Only Windows (DirectWrite) was built and run. The embedding that gives a
-  Persian paragraph its base direction should work with CoreText and
-  cosmic-text, which implement UAX #9 explicit embeddings, but macOS, Linux
-  and the web were neither compiled nor run.
+- Only Windows (DirectWrite) was built and run. The embeddings that give a
+  paragraph its base direction should work with CoreText and cosmic-text,
+  which implement UAX #9 explicit embeddings, but macOS, Linux and the web
+  were neither compiled nor run.

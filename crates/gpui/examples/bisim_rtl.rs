@@ -16,11 +16,11 @@ use std::{ops::Range, time::Duration};
 use gpui::{
     Anchor, App, Bounds, ClipboardItem, Context, CursorStyle, ElementId, ElementInputHandler,
     Entity, EntityInputHandler, FocusHandle, Focusable, FontWeight, GlobalElementId,
-    HighlightStyle, Hsla, KeyBinding, LayoutDirection, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString,
-    StrikethroughStyle, Style, StyledText, TextRun, UTF16Selection, UnderlineStyle, Window,
-    WindowBounds, WindowOptions, actions, anchored, deferred, div, fill, hsla, point, prelude::*,
-    px, relative, rgb, size,
+    HighlightStyle, Hsla, InteractiveText, KeyBinding, LayoutDirection, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
+    SharedString, StrikethroughStyle, Style, StyledText, TextDirection, TextRun, UTF16Selection,
+    UnderlineStyle, Window, WindowBounds, WindowOptions, actions, anchored, deferred, div, fill,
+    hsla, point, prelude::*, px, relative, rgb, size,
 };
 use gpui_platform::application;
 use unicode_segmentation::UnicodeSegmentation as _;
@@ -788,13 +788,17 @@ fn messages() -> Vec<Message> {
             time: "۱۰:۴۷",
             color: 0x5865f2,
             text: long,
-            highlights: vec![(
-                range_of(long, "English words"),
-                HighlightStyle {
-                    font_weight: Some(FontWeight::BOLD),
-                    ..Default::default()
-                },
-            )],
+            // In text order, as StyledText takes highlights.
+            highlights: vec![
+                (range_of(long, "وسط جمله"), link),
+                (
+                    range_of(long, "English words"),
+                    HighlightStyle {
+                        font_weight: Some(FontWeight::BOLD),
+                        ..Default::default()
+                    },
+                ),
+            ],
         },
         Message {
             author: "سارا",
@@ -810,6 +814,8 @@ struct ChatWindow {
     input: Entity<TextInput>,
     caret_input: Entity<TextInput>,
     messages: Vec<Message>,
+    /// What the last click on a link in a message was on.
+    status: SharedString,
 }
 
 impl ChatWindow {
@@ -837,8 +843,33 @@ impl ChatWindow {
             .child(div().min_w_0().truncate().child(name))
     }
 
-    fn message(&self, message: &Message, clamp: Option<usize>) -> impl IntoElement {
-        let text = StyledText::new(message.text).with_highlights(message.highlights.clone());
+    fn message(
+        &self,
+        message: &Message,
+        clamp: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let links = message
+            .highlights
+            .iter()
+            .filter(|(_, style)| style.color == Some(link_color()))
+            .map(|(range, _)| range.clone())
+            .collect::<Vec<_>>();
+        let styled = StyledText::new(message.text).with_highlights(message.highlights.clone());
+        let view = cx.entity().downgrade();
+        let text = message.text;
+        let clicked = links.clone();
+        let text = InteractiveText::new(SharedString::from(message.time), styled).on_click(
+            links,
+            move |link, _, cx| {
+                let label = text[clicked[link].clone()].to_string();
+                view.update(cx, |view, cx| {
+                    view.status = format!("لینک: {label}").into();
+                    cx.notify();
+                })
+                .ok();
+            },
+        );
         div()
             .flex()
             .flex_row()
@@ -884,6 +915,27 @@ impl ChatWindow {
                             .child(text),
                     ),
             )
+    }
+}
+
+impl ChatWindow {
+    /// A code block whose lines start with Persian comments: left to right
+    /// whatever they start with, through `text_direction`.
+    fn code_block(&self) -> impl IntoElement {
+        div()
+            .mx_4()
+            .my_1()
+            .p_2()
+            .rounded_md()
+            .bg(rgb(0x2b2d31))
+            .border_1()
+            .border_color(rgb(0x1f2023))
+            .text_direction(TextDirection::Ltr)
+            .font_family("Consolas")
+            .text_sm()
+            .text_color(text_color())
+            .child("// سلام: این یک کامنت است!")
+            .child("let پیام = \"Bisim\"; // (متغیر)")
     }
 }
 
@@ -1057,6 +1109,13 @@ impl Render for ChatWindow {
             )
             .child(
                 div()
+                    .id("status")
+                    .text_sm()
+                    .text_color(accent())
+                    .child(self.status.clone()),
+            )
+            .child(
+                div()
                     .id("toggle")
                     .ml_auto()
                     .px_3()
@@ -1073,6 +1132,10 @@ impl Render for ChatWindow {
                     .on_click(cx.listener(|this, _, window, _| this.toggle_direction(window))),
             );
 
+        let mut rows = Vec::new();
+        for message in &self.messages {
+            rows.push(self.message(message, None, cx).into_any_element());
+        }
         let list = div()
             .id("messages")
             .flex_1()
@@ -1080,7 +1143,8 @@ impl Render for ChatWindow {
             .py_2()
             .flex()
             .flex_col()
-            .children(self.messages.iter().map(|message| self.message(message, None)))
+            .children(rows)
+            .child(self.code_block())
             .child(self.message(
                 &Message {
                     author: "رضا",
@@ -1090,6 +1154,7 @@ impl Render for ChatWindow {
                     highlights: Vec::new(),
                 },
                 Some(2),
+                cx,
             ));
 
         let composer = div()
@@ -1174,6 +1239,7 @@ fn run_example() {
                         input,
                         caret_input,
                         messages: messages(),
+                        status: "".into(),
                     })
                 },
             )
