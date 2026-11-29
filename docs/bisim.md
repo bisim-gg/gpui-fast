@@ -214,13 +214,33 @@ behaviour (arrow keys, chevrons) is then left to right; or the reverse. The
 two `LayoutDirection` types do not clash by name (GPUI Kit's is in
 `gpui_base`).
 
-GPUI Kit's `MessageScroller`, which Bisim's message list is built on, is a
-`list` whose rows carry the list's horizontal padding (`pl`, `pr`). In a
-right-to-left window of this branch its rows, their insets and their text
-mirror, and an English message keeps reading left to right. This was checked
-with a scratch application on `gpui-kit` 0.11.0 with its `gpui-fast` feature,
-every GPUI crate patched by path to this branch's `compat/` (as
-`desktop-native` does), GPUI Kit's own direction left at left to right.
+GPUI Kit's direction is not off by default: `gpui_base::init` takes it from
+the system's preferred language, so on a Persian Windows it is right to left
+with no code at all (on the English machine these checks ran on it came up
+left to right, printed after `gpui_kit::init`). Observed with a scratch
+application on `gpui-kit` 0.11.0 with its `gpui-fast` feature, every GPUI
+crate patched by path to this branch's `compat/` (as `desktop-native` does),
+showing a `MessageScroller`, a `Button`, and a box with GPUI Kit's
+`border_s` and `ps`:
+
+- This branch right to left, GPUI Kit left to right: everything mirrors as
+  this page describes. `MessageScroller` is a `list` whose rows carry the
+  list's horizontal padding (`pl`, `pr`); its rows, their insets and their
+  text mirror, and an English message keeps reading left to right. The
+  logical box has its border and padding on the right.
+- Both right to left: mirrored twice. The logical box's border is back on
+  the left, and Persian messages align left: GPUI Kit's root sets
+  `TextAlign::Right` on the window in a right-to-left interface, which this
+  branch reads as the end of the layout, the left.
+- This branch left to right, GPUI Kit right to left: GPUI Kit's model alone.
+  Its logical parts flip, the rows (physical `px`, `pl`) do not, and every
+  paragraph, English too, aligns right.
+
+So an application on GPUI Kit sets GPUI Kit's direction left to right
+(`gpui_base::LayoutDirection::Ltr.set_global(cx)`) and this branch's right
+to left, or the reverse; which one owns direction is a decision still open.
+Scrolling the scroller by wheel and its scrollbar's side in a right-to-left
+window were not seen: the wheel could not be driven from a script here.
 
 ## Tests
 
@@ -245,7 +265,10 @@ every GPUI crate patched by path to this branch's `compat/` (as
 - `cargo run --release --example bisim_rtl -p gpui`: a right-to-left chat
   window. `BISIM_RTL_DIRECTION=ltr` starts it left to right, and
   `BISIM_RTL_TOGGLE_AFTER_MS=<ms>` switches it once at run time. Clicking a
-  link in a message shows what was clicked in the header.
+  link in a message shows what was clicked in the header. Its last input is
+  Persian first under `.text_direction(TextDirection::Ltr)`: it starts on the
+  left and reads left to right, which exercises the `Window::with_text_style`
+  path an input that shapes its own line takes.
 
 ## Known gaps
 

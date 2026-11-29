@@ -813,6 +813,8 @@ fn messages() -> Vec<Message> {
 struct ChatWindow {
     input: Entity<TextInput>,
     caret_input: Entity<TextInput>,
+    /// Persian first, forced left to right, as a code or number field would be.
+    forced_input: Entity<TextInput>,
     messages: Vec<Message>,
     /// What the last click on a link in a message was on.
     status: SharedString,
@@ -1165,7 +1167,12 @@ impl Render for ChatWindow {
             .flex_col()
             .gap_2()
             .child(self.input.clone())
-            .child(self.caret_input.clone());
+            .child(self.caret_input.clone())
+            .child(
+                div()
+                    .text_direction(TextDirection::Ltr)
+                    .child(self.forced_input.clone()),
+            );
 
         div()
             .size_full()
@@ -1235,9 +1242,11 @@ fn run_example() {
                     let caret_text = "Caret here: سلام";
                     let caret = range_of(caret_text, "لام").start;
                     let caret_input = cx.new(|cx| TextInput::new(caret_text, caret..caret, cx));
+                    let forced_input = cx.new(|cx| TextInput::new("سلام Bisim!", 0..0, cx));
                     cx.new(|_| ChatWindow {
                         input,
                         caret_input,
+                        forced_input,
                         messages: messages(),
                         status: "".into(),
                     })
