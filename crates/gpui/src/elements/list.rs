@@ -1566,6 +1566,7 @@ impl Element for List {
                 let mut style = Style::default();
                 style.overflow.y = Overflow::Scroll;
                 style.refine(&self.style);
+                crate::bisim::direction::mirror_style(&mut style, window);
                 window.with_text_style(style.text_style().cloned(), |window| {
                     let state = &mut *self.state.0.borrow_mut();
 
@@ -1621,6 +1622,7 @@ impl Element for List {
             ListSizingBehavior::Auto => {
                 let mut style = Style::default();
                 style.refine(&self.style);
+                crate::bisim::direction::mirror_style(&mut style, window);
                 window.with_text_style(style.text_style().cloned(), |window| {
                     window.request_layout(style, None, cx)
                 })
@@ -1643,6 +1645,7 @@ impl Element for List {
 
         let mut style = Style::default();
         style.refine(&self.style);
+        crate::bisim::direction::mirror_style(&mut style, window);
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
 

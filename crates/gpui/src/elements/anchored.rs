@@ -141,7 +141,11 @@ impl Element for Anchored {
             ..Style::default()
         };
 
-        let layout_id = window.request_layout(anchored_style, child_layout_ids.iter().copied(), cx);
+        let layout_id = window.request_layout(
+            crate::bisim::direction::mirrored(anchored_style, window),
+            child_layout_ids.iter().copied(),
+            cx,
+        );
 
         (layout_id, AnchoredState { child_layout_ids })
     }

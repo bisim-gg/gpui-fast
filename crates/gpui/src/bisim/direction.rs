@@ -108,6 +108,13 @@ pub(crate) fn mirror_style(style: &mut Style, window: &Window) {
     }
 }
 
+/// `style` resolved and mirrored as [`mirror_style`] does, for an element
+/// that builds its style itself (`anchored`'s own node).
+pub(crate) fn mirrored(mut style: Style, window: &Window) -> Style {
+    mirror_style(&mut style, window);
+    style
+}
+
 /// Swaps the left and right sides of everything in `style` that has them.
 pub(crate) fn mirror(style: &mut Style) {
     swap_edges(&mut style.padding);

@@ -33,6 +33,23 @@ fn probe(probes: &Probes, ix: usize, width: f32) -> impl IntoElement {
     .h(px(10.))
 }
 
+/// A probe as wide as what holds it.
+fn full_width_probe(probes: &Probes, ix: usize) -> impl IntoElement {
+    let probes = probes.clone();
+    canvas(
+        move |bounds, _, _| {
+            let mut probes = probes.borrow_mut();
+            if probes.len() <= ix {
+                probes.resize(ix + 1, Bounds::default());
+            }
+            probes[ix] = bounds;
+        },
+        |_, _, _, _| {},
+    )
+    .w_full()
+    .h(px(10.))
+}
+
 impl Render for Row {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let probes = &self.probes;
@@ -185,4 +202,83 @@ fn anchors_mirror_across_the_vertical_axis() {
     assert_eq!(mirror_anchor(Anchor::BottomRight), Anchor::BottomLeft);
     assert_eq!(mirror_anchor(Anchor::LeftCenter), Anchor::RightCenter);
     assert_eq!(mirror_anchor(Anchor::TopCenter), Anchor::TopCenter);
+}
+
+/// A 200px wide column holding a `list` and a `uniform_list` of one row
+/// each, both with a 10px left padding, each row a probe filling its width.
+struct Lists {
+    probes: Probes,
+    state: crate::ListState,
+}
+
+impl Render for Lists {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let list_probes = self.probes.clone();
+        let uniform_probes = self.probes.clone();
+        div()
+            .flex()
+            .flex_col()
+            .w(px(200.))
+            .h(px(100.))
+            .child(
+                crate::list(self.state.clone(), move |_, _, _| {
+                    div()
+                        .w_full()
+                        .child(full_width_probe(&list_probes, 0))
+                        .into_any_element()
+                })
+                .pl(px(10.))
+                .h(px(40.)),
+            )
+            .child(
+                crate::uniform_list("uniform", 1, move |range, _, _| {
+                    range
+                        .map(|_| div().w_full().child(full_width_probe(&uniform_probes, 1)))
+                        .collect()
+                })
+                .pl(px(10.))
+                .h(px(40.)),
+            )
+    }
+}
+
+#[test]
+fn lists_mirror_their_padding_in_a_right_to_left_window() {
+    use crate::ListAlignment;
+    let mut cx = TestAppContext::single();
+    let probes = Probes::default();
+    let window = cx.add_window({
+        let probes = probes.clone();
+        move |_, _| Lists {
+            probes,
+            state: crate::ListState::new(1, ListAlignment::Top, px(100.)),
+        }
+    });
+    let spans = |probes: &Probes| {
+        probes
+            .borrow()
+            .iter()
+            .map(|bounds| (bounds.origin.x.as_f32(), bounds.size.width.as_f32()))
+            .collect::<Vec<_>>()
+    };
+    draw(&mut cx, window.into());
+    assert_eq!(spans(&probes), [(10., 190.), (10., 190.)]);
+
+    cx.update_window(window.into(), |_, window, _| {
+        window.set_layout_direction(LayoutDirection::Rtl)
+    })
+    .unwrap();
+    draw(&mut cx, window.into());
+    let window_width = cx
+        .update_window(window.into(), |_, window, _| window.viewport_size().width)
+        .unwrap()
+        .as_f32();
+    // The column sits on the window's right; the padding is now on the
+    // right of each list.
+    let column_left = window_width - 200.;
+    assert_eq!(
+        spans(&probes),
+        [(column_left, 190.), (column_left, 190.)],
+        "the list's and the uniform list's rows"
+    );
 }
