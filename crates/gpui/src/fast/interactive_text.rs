@@ -74,9 +74,11 @@ pub(crate) fn insert_clickable_hitboxes(
     for line in &inner.lines {
         let line_end_ix = line_start_ix + line.len();
         if touches(&ranges, line_start_ix..line_end_ix) {
-            clickable_stretches(
+            crate::bisim::text_hit::clickable_stretches(
+                layout,
                 line,
                 line_height,
+                bounds.size.width,
                 |ix| contains(&ranges, line_start_ix + ix),
                 |stretch| {
                     let stretch =

@@ -13,6 +13,7 @@ pub(crate) mod decorations;
 pub(crate) mod direction;
 pub(crate) mod line_notes;
 pub(crate) mod text_direction;
+pub(crate) mod text_hit;
 
 #[cfg(test)]
 mod tests;
