@@ -139,6 +139,7 @@ impl TextMeasureInputs {
             && style.white_space == other_style.white_space
             && style.line_clamp == other_style.line_clamp
             && style.text_overflow == other_style.text_overflow
+            && crate::bisim::text_direction::shapes_alike(style, other_style)
             // Only truncation reads the style's own font.
             && (!self.truncates() || same_font(style, other_style)))
         {
@@ -385,6 +386,8 @@ fn measure_text(
         layout,
     } = inputs;
     let layout = &*layout.borrow();
+    let _bisim_direction =
+        crate::bisim::text_direction::ShapingDirection::enter(text_style.text_direction);
     let (font_size, line_height) = (*font_size, *line_height);
     let wrap_width = if text_style.white_space == WhiteSpace::Normal {
         known_dimensions.width.or(match available_space.width {

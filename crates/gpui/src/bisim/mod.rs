@@ -11,6 +11,8 @@
 pub(crate) mod bidi;
 pub(crate) mod decorations;
 pub(crate) mod direction;
+pub(crate) mod line_notes;
+pub(crate) mod text_direction;
 
 #[cfg(test)]
 mod tests;

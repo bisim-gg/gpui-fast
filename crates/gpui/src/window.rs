@@ -4602,6 +4602,8 @@ impl Window {
     {
         self.invalidator.debug_assert_paint_or_prepaint();
         if let Some(style) = style {
+            let _bisim_direction =
+                crate::bisim::text_direction::ShapingDirection::enter_refined(&style);
             self.text_style_stack.push(style);
             let result = f(self);
             self.text_style_stack.pop();

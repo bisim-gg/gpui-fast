@@ -79,6 +79,53 @@ mod tests {
         Ok(())
     }
 
+    /// What `gpui::bisim::bidi::shape_line` relies on to force a base
+    /// direction (`Styled::text_direction`): DirectWrite honours explicit
+    /// embeddings either way.
+    #[test]
+    fn explicit_embeddings_set_the_base_direction() -> Result<()> {
+        let (platform, _) = text_systems()?;
+        let font_id = platform.font_id(&segoe())?;
+        let glyphs = |text: &str| {
+            let layout = platform.layout_line(
+                text,
+                px(16.),
+                &[FontRun {
+                    len: text.len(),
+                    font_id,
+                }],
+            );
+            let mut glyphs = layout
+                .runs
+                .iter()
+                .flat_map(|run| &run.glyphs)
+                .map(|glyph| (glyph.position.x, glyph.index))
+                .collect::<Vec<_>>();
+            glyphs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            glyphs
+                .into_iter()
+                .map(|(_, index)| index)
+                .collect::<Vec<_>>()
+        };
+        // Persian forced left to right: the "!" stays on its right.
+        let text = "\u{202A}سلام!\u{200E}\u{202C}";
+        let bang = text.find('!').unwrap();
+        assert_eq!(
+            glyphs(text).into_iter().rfind(|&index| index <= bang),
+            Some(bang)
+        );
+        // English forced right to left: the "!" goes to its left.
+        let text = "\u{202B}hello!\u{200F}\u{202C}";
+        let bang = text.find('!').unwrap();
+        assert_eq!(
+            glyphs(text)
+                .into_iter()
+                .find(|&index| (3..text.len() - 6).contains(&index)),
+            Some(bang)
+        );
+        Ok(())
+    }
+
     #[test]
     fn the_embedding_takes_no_room_and_leaves_no_glyphs() -> Result<()> {
         let (platform, text_system) = text_systems()?;

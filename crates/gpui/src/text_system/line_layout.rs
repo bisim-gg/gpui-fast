@@ -610,6 +610,11 @@ impl LineLayoutCache {
         SharedString: From<Text>,
     {
         let _font_generation = self.clear_if_font_generation_changed();
+        if let Some(layout) =
+            crate::bisim::bidi::forced_wrapped(self, &text, font_size, runs, wrap_width, max_lines)
+        {
+            return layout;
+        }
         let key = &CacheKeyRef {
             text: text.as_ref(),
             font_size,
@@ -684,6 +689,11 @@ impl LineLayoutCache {
         SharedString: From<Text>,
     {
         let _font_generation = self.clear_if_font_generation_changed();
+        if let Some(layout) =
+            crate::bisim::bidi::forced_line(self, text.as_ref(), font_size, runs, force_width)
+        {
+            return layout;
+        }
         let key = &CacheKeyRef {
             text: text.as_ref(),
             font_size,
@@ -752,7 +762,7 @@ impl LineLayoutCache {
 // loop must not advance the cell counter for these zero-advance glyphs,
 // otherwise they get displaced into the next cell. We detect them by checking
 // whether shaped x has advanced by at least half a cell beyond the last base.
-fn apply_force_width_to_layout(layout: &mut LineLayout, force_width: Pixels) {
+pub(crate) fn apply_force_width_to_layout(layout: &mut LineLayout, force_width: Pixels) {
     let mut glyph_pos: usize = 0;
     // NEG_INFINITY ensures the first glyph is always classified as a base.
     let mut last_base_shaped_x = px(f32::NEG_INFINITY);

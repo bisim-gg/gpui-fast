@@ -207,7 +207,7 @@ fn test_bidi_index_positions_for_mixed_ltr_and_hebrew_line() {
             glyph_at(100., after_gimel + 3),
         ],
     );
-    let stops = CaretStops::for_line(&shaped, text).unwrap();
+    let stops = CaretStops::for_line(&shaped, text, None).unwrap();
     let line = ShapedLine {
         layout: Arc::new(shaped),
         text: text.into(),

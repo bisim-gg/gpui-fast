@@ -123,6 +123,7 @@ pub use app::*;
 pub use asset_cache::*;
 pub use assets::*;
 pub use bisim::direction::LayoutDirection;
+pub use bisim::text_direction::TextDirection;
 pub use color::*;
 pub use element::*;
 pub use elements::*;

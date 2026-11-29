@@ -486,6 +486,9 @@ pub struct TextStyle {
 
     /// The direction to lay out in, inherited; `None` is the window's
     pub direction: Option<crate::bisim::direction::LayoutDirection>,
+
+    /// The base direction of the text's paragraphs, inherited, like HTML's `dir`
+    pub text_direction: crate::bisim::text_direction::TextDirection,
 }
 
 impl Default for TextStyle {
@@ -508,6 +511,7 @@ impl Default for TextStyle {
             text_align: TextAlign::default(),
             line_clamp: None,
             direction: None,
+            text_direction: crate::bisim::text_direction::TextDirection::Auto,
         }
     }
 }

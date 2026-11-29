@@ -21,19 +21,24 @@
 //! None of it changes a line without right-to-left characters or bidi
 //! controls: those keep upstream's code paths.
 
+use crate::bisim::text_direction::TextDirection;
 use crate::{
     FontRun, LayoutDirection, LineLayout, LineLayoutCache, LineWrapper, Pixels, Point, ShapedGlyph,
     ShapedLine, ShapedRun, WrapBoundary, WrappedLine, WrappedLineLayout, point,
 };
 use smallvec::SmallVec;
 use std::{cmp::Ordering, ops::Range, sync::Arc};
-use unicode_bidi::{BidiClass, BidiInfo};
+use unicode_bidi::{BidiClass, BidiInfo, Level};
 
 /// Opens an explicit right-to-left embedding (UAX #9 X2).
 const RLE: char = '\u{202B}';
 /// A strong right-to-left mark, so trailing spaces stay inside the paragraph.
 const RLM: char = '\u{200F}';
-/// Closes the embedding [`RLE`] opened.
+/// Opens an explicit left-to-right embedding (UAX #9 X3).
+const LRE: char = '\u{202A}';
+/// A strong left-to-right mark, so trailing spaces stay inside the paragraph.
+const LRM: char = '\u{200E}';
+/// Closes the embedding [`RLE`] or [`LRE`] opened.
 const PDF: char = '\u{202C}';
 
 /// Whether `text` holds a right-to-left character or a bidi control, the only
@@ -79,43 +84,143 @@ pub(crate) fn paragraph_direction(text: &str) -> Option<LayoutDirection> {
     None
 }
 
+/// The base direction a paragraph of `text` is shaped with when nothing
+/// forces one: right to left when its first strong character is.
+fn automatic_base(text: &str) -> LayoutDirection {
+    if has_bidi(text) && paragraph_direction(text) == Some(LayoutDirection::Rtl) {
+        LayoutDirection::Rtl
+    } else {
+        LayoutDirection::Ltr
+    }
+}
+
+/// The base direction `text` is shaped with on this thread right now, when
+/// it differs from the one it would get by itself: an element forced it with
+/// [`crate::Styled::text_direction`]. Such a line is shaped apart from the
+/// line layout cache, whose key is the text alone.
+pub(crate) fn forced_base(text: &str) -> Option<LayoutDirection> {
+    let base = match crate::bisim::text_direction::shaping() {
+        TextDirection::Auto => return None,
+        TextDirection::Ltr => LayoutDirection::Ltr,
+        TextDirection::Rtl => LayoutDirection::Rtl,
+    };
+    (base != automatic_base(text)).then_some(base)
+}
+
+/// The UAX #9 paragraph level of a base direction, `None` for automatic.
+pub(crate) fn level(base: Option<LayoutDirection>) -> Option<Level> {
+    base.map(|base| match base {
+        LayoutDirection::Ltr => Level::ltr(),
+        LayoutDirection::Rtl => Level::rtl(),
+    })
+}
+
 /// Shapes `text` as the line layout cache would, with the paragraph's own
-/// base direction.
+/// base direction, or the one [`forced_base`] gives it.
 ///
 /// DirectWrite lays every line out with a left-to-right base direction, so a
 /// Persian line ending in "!" got the "!" on its right and a parenthesis
 /// around Persian text mirrored the wrong way. A paragraph whose first strong
 /// character is right-to-left is shaped inside a right-to-left embedding
 /// instead, which every platform's bidi algorithm honours, and the embedding's
-/// controls are taken out of the result again.
+/// controls are taken out of the result again. A forced direction embeds the
+/// same way: a left-to-right one only where the text would otherwise read
+/// right to left, a right-to-left one always.
 pub(crate) fn shape_line(
     cache: &LineLayoutCache,
     text: &str,
     font_size: Pixels,
     runs: &[FontRun],
 ) -> LineLayout {
-    if runs.is_empty() || !has_bidi(text) {
-        return crate::fast::text::shape_line(cache, text, font_size, runs);
-    }
-    if paragraph_direction(text) != Some(LayoutDirection::Rtl) {
+    let automatic = automatic_base(text);
+    let base = forced_base(text).unwrap_or(automatic);
+    let embedding = match (base, automatic) {
+        (LayoutDirection::Rtl, _) => Some((RLE, RLM)),
+        (LayoutDirection::Ltr, LayoutDirection::Rtl) => Some((LRE, LRM)),
+        (LayoutDirection::Ltr, LayoutDirection::Ltr) => None,
+    };
+    let (Some((open, mark)), false) = (embedding, runs.is_empty()) else {
         let mut layout = crate::fast::text::shape_line(cache, text, font_size, runs);
-        in_visual_order(&mut layout);
+        if has_bidi(text) {
+            in_visual_order(&mut layout);
+        }
         return layout;
-    }
+    };
     let mut embedded = String::with_capacity(text.len() + 9);
-    embedded.push(RLE);
+    embedded.push(open);
     embedded.push_str(text);
-    embedded.push(RLM);
+    embedded.push(mark);
     embedded.push(PDF);
     let mut embedded_runs = SmallVec::<[FontRun; 4]>::from(runs);
-    embedded_runs[0].len += RLE.len_utf8();
+    embedded_runs[0].len += open.len_utf8();
     if let Some(last) = embedded_runs.last_mut() {
-        last.len += RLM.len_utf8() + PDF.len_utf8();
+        last.len += mark.len_utf8() + PDF.len_utf8();
     }
     let layout = crate::fast::text::shape_line(cache, &embedded, font_size, &embedded_runs);
-    let mut layout = unembed(layout, RLE.len_utf8(), text.len());
+    let mut layout = unembed(layout, open.len_utf8(), text.len());
     in_visual_order(&mut layout);
     layout
+}
+
+/// `LineLayoutCache::layout_line` for a line whose base direction an element
+/// forced ([`forced_base`]): shaped apart from the cache, and noted with the
+/// direction for caret mapping. `None` for every other line, which the cache
+/// lays out as upstream does.
+pub(crate) fn forced_line(
+    cache: &LineLayoutCache,
+    text: &str,
+    font_size: Pixels,
+    runs: &[FontRun],
+    force_width: Option<Pixels>,
+) -> Option<Arc<LineLayout>> {
+    let base = forced_base(text)?;
+    let mut layout = shape_line(cache, text, font_size, runs);
+    if let Some(force_width) = force_width {
+        crate::text_system::apply_force_width_to_layout(&mut layout, force_width);
+    }
+    let layout = Arc::new(layout);
+    crate::bisim::line_notes::note_forced_line(&layout, base);
+    Some(layout)
+}
+
+/// `LineLayoutCache::layout_wrapped_line` for a line whose base direction an
+/// element forced, as [`forced_line`].
+pub(crate) fn forced_wrapped(
+    cache: &LineLayoutCache,
+    text: &impl AsRef<str>,
+    font_size: Pixels,
+    runs: &[FontRun],
+    wrap_width: Option<Pixels>,
+    max_lines: Option<usize>,
+) -> Option<Arc<WrappedLineLayout>> {
+    let text = text.as_ref();
+    let base = forced_base(text)?;
+    let unwrapped = cache.layout_line::<&str>(text, font_size, runs, None);
+    let wrap_boundaries = match wrap_width {
+        Some(wrap_width) => unwrapped.compute_wrap_boundaries(
+            text,
+            wrap_width,
+            max_lines,
+            &mut crate::text_system::WrapScratch::default(),
+        ),
+        None => SmallVec::new(),
+    };
+    let layout = Arc::new(WrappedLineLayout {
+        unwrapped_layout: unwrapped,
+        wrap_boundaries,
+        wrap_width,
+    });
+    let layout = wrap_logically_with(layout, text, max_lines, Some(base));
+    crate::bisim::line_notes::note_forced_line(&layout.unwrapped_layout, base);
+    crate::bisim::line_notes::note_forced_wrapped(&layout, base);
+    Some(layout)
+}
+
+/// Whether a line of `text` with base `base` (`None`: automatic) can show in
+/// another order than its bytes: it has right-to-left text or controls, or is
+/// forced right to left.
+pub(crate) fn reorders(text: &str, base: Option<LayoutDirection>) -> bool {
+    has_bidi(text) || base == Some(LayoutDirection::Rtl)
 }
 
 /// Puts a line's runs, and each run's glyphs, in visual order, left to right.
@@ -282,14 +387,19 @@ impl CaretStops {
         }
     }
 
-    /// The caret stops of a whole, unwrapped line showing `text`, or `None`
-    /// when the text can't be reordered and upstream's glyph walk is right.
-    pub(crate) fn for_line(layout: &LineLayout, text: &str) -> Option<Self> {
-        if text.is_empty() || layout.len != text.len() || !has_bidi(text) {
+    /// The caret stops of a whole, unwrapped line showing `text` with base
+    /// `base` (`None`: automatic), or `None` when the text can't be reordered
+    /// and upstream's glyph walk is right.
+    pub(crate) fn for_line(
+        layout: &LineLayout,
+        text: &str,
+        base: Option<LayoutDirection>,
+    ) -> Option<Self> {
+        if text.is_empty() || layout.len != text.len() || !reorders(text, base) {
             return None;
         }
-        let bidi = BidiInfo::new(text, None);
-        if !bidi.has_rtl() {
+        let bidi = BidiInfo::new(text, level(base));
+        if !bidi.has_rtl() && base != Some(LayoutDirection::Rtl) {
             return None;
         }
         let glyphs = layout
@@ -309,9 +419,14 @@ impl CaretStops {
         Some(Self::from_unsorted(stops))
     }
 
-    /// The caret stops of each row of `rows`.
-    fn for_rows(layout: &LineLayout, text: &str, rows: &[Row]) -> Vec<Self> {
-        let bidi = BidiInfo::new(text, None);
+    /// The caret stops of each row of `rows`, of a line with base `base`.
+    pub(crate) fn for_rows(
+        layout: &LineLayout,
+        text: &str,
+        rows: &[Row],
+        base: Option<LayoutDirection>,
+    ) -> Vec<Self> {
+        let bidi = BidiInfo::new(text, level(base));
         let glyphs = layout
             .runs
             .iter()
@@ -343,18 +458,34 @@ impl CaretStops {
         if let Some(group) = exact_visual_group(positions, x) {
             return Some(preferred_index_for_visual_group(positions, group));
         }
-        let mut left = *positions.first()?;
-        for right in positions.iter().copied().skip(1) {
-            if right.x == left.x {
-                left = right;
-                continue;
-            }
-            if x < right.x {
-                return Some(left.index.min(right.index));
-            }
-            left = right;
-        }
-        Some(left.index)
+        let first = positions.first()?;
+        let (left_x, right_ix) = if x < first.x {
+            (
+                first.x,
+                positions.partition_point(|position| position.x <= first.x),
+            )
+        } else {
+            let right_ix = positions.partition_point(|position| position.x <= x);
+            (positions[right_ix - 1].x, right_ix)
+        };
+        let Some(right) = positions.get(right_ix) else {
+            return positions.last().map(|position| position.index);
+        };
+        let right_x = right.x;
+        // The character between two x positions is the one whose boundaries
+        // stand there. Where runs meet, several boundaries share an x; of
+        // those, the pair one character apart bounds it (#57239 took the
+        // first boundary of each, which can be a run's other end).
+        let at = |x: Pixels| {
+            positions
+                .iter()
+                .filter(move |position| position.x == x)
+                .map(|position| position.index)
+        };
+        at(left_x)
+            .flat_map(|left| at(right_x).map(move |right| (left, right)))
+            .min_by_key(|(left, right)| (left.abs_diff(*right), (*left).min(*right)))
+            .map(|(left, right)| left.min(right))
     }
 
     /// The character boundary closest to `x`, as
@@ -500,7 +631,7 @@ fn push_x_range(ranges: &mut SmallVec<[Range<Pixels>; 2]>, start_x: Pixels, end_
 impl ShapedLine {
     /// The index of the character at the given x coordinate.
     pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
-        match CaretStops::for_line(&self.layout, &self.text) {
+        match crate::bisim::line_notes::line_stops(&self.layout, &self.text) {
             Some(stops) => stops.index_for_x(x, self.layout.width),
             None => self.layout.index_for_x(x),
         }
@@ -508,7 +639,7 @@ impl ShapedLine {
 
     /// The character boundary closest to the given x coordinate.
     pub fn closest_index_for_x(&self, x: Pixels) -> usize {
-        match CaretStops::for_line(&self.layout, &self.text) {
+        match crate::bisim::line_notes::line_stops(&self.layout, &self.text) {
             Some(stops) => stops.closest_index_for_x(x),
             None => self.layout.closest_index_for_x(x),
         }
@@ -516,7 +647,7 @@ impl ShapedLine {
 
     /// The x position of the caret at the given index.
     pub fn x_for_index(&self, index: usize) -> Pixels {
-        CaretStops::for_line(&self.layout, &self.text)
+        crate::bisim::line_notes::line_stops(&self.layout, &self.text)
             .and_then(|stops| stops.x_for_index(index))
             .unwrap_or_else(|| self.layout.x_for_index(index))
     }
@@ -525,7 +656,7 @@ impl ShapedLine {
     /// range for left-to-right text, and one per visual run it crosses in
     /// mixed text. Use it to paint a selection.
     pub fn x_ranges_for_range(&self, range: Range<usize>) -> SmallVec<[Range<Pixels>; 2]> {
-        match CaretStops::for_line(&self.layout, &self.text) {
+        match crate::bisim::line_notes::line_stops(&self.layout, &self.text) {
             Some(stops) => stops.x_ranges_for_range(range),
             None => {
                 let mut ranges = SmallVec::new();
@@ -541,10 +672,11 @@ impl ShapedLine {
         }
     }
 
-    /// The paragraph direction of this line's text, from its first strong
-    /// character, or `None` when it has none.
+    /// The base direction this line was shaped with: the one an element
+    /// forced, or its first strong character's, `None` when it has none.
     pub fn paragraph_direction(&self) -> Option<LayoutDirection> {
-        paragraph_direction(&self.text)
+        crate::bisim::line_notes::forced_line(&self.layout)
+            .or_else(|| paragraph_direction(&self.text))
     }
 }
 
@@ -610,22 +742,47 @@ pub(crate) fn rows(line: &WrappedLineLayout) -> Vec<Row> {
 /// visual order: see [`wrap_logically`]) is the row's leftmost glyph, not
 /// its first character.
 pub(crate) fn wrap_boundary_index(
-    line: &WrappedLineLayout,
+    line: &Arc<WrappedLineLayout>,
     text: &str,
     boundary: &WrapBoundary,
 ) -> usize {
     let glyph_index = line.unwrapped_layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index;
-    if !has_bidi(text) {
+    let Some(stops) = crate::bisim::line_notes::wrapped_stops(line, text) else {
         return glyph_index;
-    }
+    };
     let row_ix = line
         .wrap_boundaries
         .iter()
         .position(|candidate| candidate == boundary)
         .map_or(0, |ix| ix + 1);
-    rows(line)
+    stops
+        .rows
         .get(row_ix)
         .map_or(glyph_index, |row| row.logical.start)
+}
+
+/// A wrapped line's rows and the caret stops of each.
+pub(crate) struct WrappedStops {
+    pub(crate) rows: Vec<Row>,
+    pub(crate) stops: Vec<CaretStops>,
+}
+
+impl WrappedStops {
+    /// The rows and caret stops of `line` showing `text` with base `base`
+    /// (`None`: automatic), or `None` when the line can't be reordered: its
+    /// rows are then upstream's, in visual and logical order alike.
+    pub(crate) fn for_line(
+        line: &WrappedLineLayout,
+        text: &str,
+        base: Option<LayoutDirection>,
+    ) -> Option<Self> {
+        if line.unwrapped_layout.len != text.len() || !reorders(text, base) {
+            return None;
+        }
+        let rows = rows(line);
+        let stops = CaretStops::for_rows(&line.unwrapped_layout, text, &rows, base);
+        Some(Self { rows, stops })
+    }
 }
 
 /// Caret mapping of a wrapped line that knows its text. A wrapped line with
@@ -659,21 +816,19 @@ impl WrappedLine {
         line_height: Pixels,
         closest: bool,
     ) -> Result<usize, usize> {
-        if !self.is_bidi() {
+        let Some(wrapped) = crate::bisim::line_notes::wrapped_stops(&self.layout, &self.text)
+        else {
             return if closest {
                 self.layout
                     .closest_index_for_position(position, line_height)
             } else {
                 self.layout.index_for_position(position, line_height)
             };
-        }
-        let rows = rows(&self.layout);
+        };
         let row_ix = (position.y / line_height).max(0.) as usize;
-        let Some(row) = rows.get(row_ix) else {
+        let (Some(row), Some(stops)) = (wrapped.rows.get(row_ix), wrapped.stops.get(row_ix)) else {
             return Err(0);
         };
-        let stops = CaretStops::for_rows(&self.layout.unwrapped_layout, &self.text, &rows)
-            .swap_remove(row_ix);
         let x = position.x + row.x.start;
         if x < row.x.start {
             Err(stops.index_after_visual_boundary(row.x.start))
@@ -690,12 +845,11 @@ impl WrappedLine {
 
     /// Returns the pixel position for the given byte index.
     pub fn position_for_index(&self, index: usize, line_height: Pixels) -> Option<Point<Pixels>> {
-        if !self.is_bidi() {
+        let Some(wrapped) = crate::bisim::line_notes::wrapped_stops(&self.layout, &self.text)
+        else {
             return self.layout.position_for_index(index, line_height);
-        }
-        let rows = rows(&self.layout);
-        let stops = CaretStops::for_rows(&self.layout.unwrapped_layout, &self.text, &rows);
-        for (row_ix, (row, stops)) in rows.iter().zip(&stops).enumerate() {
+        };
+        for (row_ix, (row, stops)) in wrapped.rows.iter().zip(&wrapped.stops).enumerate() {
             if index >= row.logical.start && index <= row.logical.end {
                 let x = stops.x_for_index(index)?;
                 return Some(point(x - row.x.start, line_height * row_ix as f32));
@@ -707,7 +861,8 @@ impl WrappedLine {
     /// The visual ranges a logical byte range covers, one per row and visual
     /// run, each as the row it is on and its x span within that row.
     pub fn x_ranges_for_range(&self, range: Range<usize>) -> Vec<(usize, Range<Pixels>)> {
-        if !self.is_bidi() {
+        let Some(wrapped) = crate::bisim::line_notes::wrapped_stops(&self.layout, &self.text)
+        else {
             let line = ShapedLine {
                 layout: self.layout.unwrapped_layout.clone(),
                 text: self.text.clone(),
@@ -725,11 +880,9 @@ impl WrappedLine {
                 }
             }
             return ranges;
-        }
-        let rows = rows(&self.layout);
-        let stops = CaretStops::for_rows(&self.layout.unwrapped_layout, &self.text, &rows);
+        };
         let mut ranges = Vec::new();
-        for (row_ix, (row, stops)) in rows.iter().zip(&stops).enumerate() {
+        for (row_ix, (row, stops)) in wrapped.rows.iter().zip(&wrapped.stops).enumerate() {
             for x in stops.x_ranges_for_range(range.clone()) {
                 ranges.push((row_ix, x.start - row.x.start..x.end - row.x.start));
             }
@@ -737,14 +890,11 @@ impl WrappedLine {
         ranges
     }
 
-    /// The paragraph direction of this line's text, from its first strong
-    /// character, or `None` when it has none.
+    /// The base direction this line was shaped with: the one an element
+    /// forced, or its first strong character's, `None` when it has none.
     pub fn paragraph_direction(&self) -> Option<LayoutDirection> {
-        paragraph_direction(&self.text)
-    }
-
-    fn is_bidi(&self) -> bool {
-        self.layout.unwrapped_layout.len == self.text.len() && has_bidi(&self.text)
+        crate::bisim::line_notes::forced_wrapped(&self.layout)
+            .or_else(|| paragraph_direction(&self.text))
     }
 }
 
@@ -890,15 +1040,25 @@ pub(crate) fn wrap_logically(
     text: &str,
     max_lines: Option<usize>,
 ) -> Arc<WrappedLineLayout> {
+    wrap_logically_with(layout, text, max_lines, None)
+}
+
+/// [`wrap_logically`], for a line with base `base` (`None`: automatic).
+pub(crate) fn wrap_logically_with(
+    layout: Arc<WrappedLineLayout>,
+    text: &str,
+    max_lines: Option<usize>,
+    base: Option<LayoutDirection>,
+) -> Arc<WrappedLineLayout> {
     let Some(wrap_width) = layout.wrap_width else {
         return layout;
     };
     let unwrapped = &layout.unwrapped_layout;
-    if layout.wrap_boundaries.is_empty() || unwrapped.len != text.len() || !has_bidi(text) {
+    if layout.wrap_boundaries.is_empty() || unwrapped.len != text.len() || !reorders(text, base) {
         return layout;
     }
-    let bidi = BidiInfo::new(text, None);
-    if !bidi.has_rtl() {
+    let bidi = BidiInfo::new(text, level(base));
+    if !bidi.has_rtl() && base != Some(LayoutDirection::Rtl) {
         return layout;
     }
 

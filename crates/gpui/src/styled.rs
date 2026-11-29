@@ -144,6 +144,11 @@ pub trait Styled: Sized {
         crate::bisim::direction::set(self, crate::bisim::direction::LayoutDirection::Ltr)
     }
 
+    /// Sets the base direction of this element's text and its children's, like HTML's `dir`
+    fn text_direction(self, direction: crate::bisim::text_direction::TextDirection) -> Self {
+        crate::bisim::text_direction::set(self, direction)
+    }
+
     /// Sets the truncate to prevent text from wrapping and truncate overflowing text with an ellipsis (…) if needed.
     /// [Docs](https://tailwindcss.com/docs/text-overflow#truncate)
     fn truncate(self) -> Self {

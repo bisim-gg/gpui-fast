@@ -43,10 +43,11 @@ impl LayoutDirection {
 #[derive(Default)]
 pub(crate) struct WindowDirection {
     pub(crate) direction: LayoutDirection,
-    /// Whether an element has set a direction of its own with [`Styled::rtl`]
-    /// or [`Styled::ltr`]. Until one does, the direction in effect anywhere
-    /// is the window's, and it is read without resolving the text style, so
-    /// a window that never mirrors pays nothing for it.
+    /// Whether an element has set a direction of its own with [`Styled::rtl`],
+    /// [`Styled::ltr`] or [`Styled::text_direction`]. Until one does, the
+    /// layout direction in effect anywhere is the window's and the text
+    /// direction automatic, read without resolving the text style, so a window
+    /// that never mirrors pays nothing for it.
     pub(crate) set_by_an_element: Cell<bool>,
 }
 
@@ -90,6 +91,9 @@ pub(crate) fn set<S: Styled>(mut element: S, direction: LayoutDirection) -> S {
 /// style when the element is right to left. Called on every style an
 /// element computes, which is fresh each time, so it is mirrored once.
 pub(crate) fn mirror_style(style: &mut Style, window: &Window) {
+    if style.text.text_direction.is_some() {
+        window.bisim_direction.set_by_an_element.set(true);
+    }
     let direction = match style.text.direction {
         Some(direction) => {
             // Set before its children compute their styles, which inherit it.
@@ -148,11 +152,18 @@ pub(crate) fn taffy_direction(style: &Style) -> taffy::style::Direction {
 /// `text-align: start`, so a Persian paragraph aligns right even in a
 /// left-to-right window and an English one left even in a right-to-left
 /// window; a paragraph without a strong character (digits, punctuation)
-/// starts where the layout does. `TextAlign::Right` is the end of the layout
-/// direction, mirrored to the left in a right-to-left subtree.
+/// starts where the layout does. A text direction set with
+/// [`Styled::text_direction`] decides the start instead. `TextAlign::Right`
+/// is the end of the layout direction, mirrored to the left in a
+/// right-to-left subtree.
 pub(crate) fn line_align(align: TextAlign, text: &str, window: &Window) -> TextAlign {
     let layout = current(window);
-    resolve_align(align, layout, crate::bisim::bidi::paragraph_direction(text))
+    let text_direction = crate::bisim::text_direction::in_effect(window);
+    resolve_align(
+        align,
+        layout,
+        crate::bisim::text_direction::base(text, text_direction),
+    )
 }
 
 /// [`line_align`], given the layout direction and the paragraph's.
