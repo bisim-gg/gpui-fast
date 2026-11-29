@@ -511,6 +511,18 @@ fn a_wrapped_rtl_paragraph_maps_positions_row_by_row() {
 }
 
 #[test]
+fn a_wrapped_rtl_paragraphs_rows_start_at_their_first_character() {
+    let (line, _) = wrapped_hebrew();
+    let starts = line
+        .layout
+        .wrap_boundaries
+        .iter()
+        .map(|boundary| crate::bisim::bidi::wrap_boundary_index(&line.layout, &line.text, boundary))
+        .collect::<Vec<_>>();
+    assert_eq!(starts, [5, 10]);
+}
+
+#[test]
 fn logical_rows_put_a_word_wider_than_a_row_on_rows_of_its_own() {
     // One word of six 10px characters in a 25px row.
     let text = "אבגדהו";

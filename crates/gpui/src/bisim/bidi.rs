@@ -604,6 +604,30 @@ pub(crate) fn rows(line: &WrappedLineLayout) -> Vec<Row> {
     rows
 }
 
+/// The byte index the row beginning at `boundary` of `line` starts at, for
+/// `TextLayout::wrapped_text`. Upstream reads the boundary glyph's index,
+/// which for a line with right-to-left text (rows in logical order, each in
+/// visual order: see [`wrap_logically`]) is the row's leftmost glyph, not
+/// its first character.
+pub(crate) fn wrap_boundary_index(
+    line: &WrappedLineLayout,
+    text: &str,
+    boundary: &WrapBoundary,
+) -> usize {
+    let glyph_index = line.unwrapped_layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].index;
+    if !has_bidi(text) {
+        return glyph_index;
+    }
+    let row_ix = line
+        .wrap_boundaries
+        .iter()
+        .position(|candidate| candidate == boundary)
+        .map_or(0, |ix| ix + 1);
+    rows(line)
+        .get(row_ix)
+        .map_or(glyph_index, |row| row.logical.start)
+}
+
 /// Caret mapping of a wrapped line that knows its text. A wrapped line with
 /// right-to-left text has its rows in logical order, each in visual order
 /// (see [`wrap_logically`]), and these find indices and positions row by
