@@ -3065,6 +3065,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpui-fast"
+version = "0.1.19"
+dependencies = [
+ "gpui",
+]
+
+[[package]]
+name = "gpui-fast-platform"
+version = "0.1.19"
+dependencies = [
+ "gpui",
+ "gpui_platform",
+]
+
+[[package]]
+name = "gpui-fast-web"
+version = "0.1.19"
+dependencies = [
+ "gpui_web",
+]
+
+[[package]]
 name = "gpui-pre"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3136,7 +3158,7 @@ dependencies = [
 
 [[package]]
 name = "gpui-pre"
-version = "0.3.9"
+version = "0.3.14"
 dependencies = [
  "gpui",
 ]
@@ -3317,7 +3339,7 @@ dependencies = [
 
 [[package]]
 name = "gpui-pre-macros"
-version = "0.3.9"
+version = "0.3.14"
 dependencies = [
  "gpui_macros",
 ]
@@ -3350,7 +3372,7 @@ dependencies = [
 
 [[package]]
 name = "gpui-pre-platform"
-version = "0.3.9"
+version = "0.3.14"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -3367,7 +3389,7 @@ dependencies = [
 
 [[package]]
 name = "gpui-pre-reqwest-client"
-version = "0.3.9"
+version = "0.3.14"
 dependencies = [
  "reqwest_client",
 ]
@@ -3415,7 +3437,7 @@ dependencies = [
 
 [[package]]
 name = "gpui-pre-sum-tree"
-version = "0.3.9"
+version = "0.3.14"
 dependencies = [
  "sum_tree",
 ]
@@ -3473,7 +3495,7 @@ dependencies = [
 
 [[package]]
 name = "gpui-pre-web"
-version = "0.3.9"
+version = "0.3.14"
 dependencies = [
  "gpui_web",
 ]
