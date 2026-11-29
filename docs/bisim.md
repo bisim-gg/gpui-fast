@@ -214,6 +214,14 @@ behaviour (arrow keys, chevrons) is then left to right; or the reverse. The
 two `LayoutDirection` types do not clash by name (GPUI Kit's is in
 `gpui_base`).
 
+GPUI Kit's `MessageScroller`, which Bisim's message list is built on, is a
+`list` whose rows carry the list's horizontal padding (`pl`, `pr`). In a
+right-to-left window of this branch its rows, their insets and their text
+mirror, and an English message keeps reading left to right. This was checked
+with a scratch application on `gpui-kit` 0.11.0 with its `gpui-fast` feature,
+every GPUI crate patched by path to this branch's `compat/` (as
+`desktop-native` does), GPUI Kit's own direction left at left to right.
+
 ## Tests
 
 - `cargo test -p gpui --features test-support --lib bisim`: caret stops,
