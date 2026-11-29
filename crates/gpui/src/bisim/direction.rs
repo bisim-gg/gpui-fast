@@ -1,12 +1,29 @@
 //! Layout direction: a window, or an element subtree, laid out right to left.
+//!
+//! A UI written once in left-to-right terms mirrors when its window or
+//! subtree is right-to-left, the way rtlcss mirrors a stylesheet:
+//!
+//! - flex rows and grid columns run right to left, through Taffy's
+//!   `direction`;
+//! - the left and right sides of padding, margin, inset and border widths
+//!   swap, as do the corner radii (top left with top right, bottom left with
+//!   bottom right) and the horizontal offset of box shadows;
+//! - text aligns to its paragraph's start edge, and `text_right` to the left;
+//! - `anchored` elements anchor to the mirrored corner.
+//!
+//! Text glyphs and images are never mirrored. Direction is inherited like
+//! CSS `direction`: it rides in the text style (`TextStyle::direction`), so
+//! everything that saves and restores the text style stack (deferred draws,
+//! retained views, splices) carries it too. `None` there means the window's
+//! direction, [`Window::set_layout_direction`].
 
+use crate::{Anchor, Anchored, Corners, Edges, Style, Styled, TextAlign, Window, point};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::{cell::Cell, mem};
 
 /// The direction an element and its children are laid out in.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema,
-)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum LayoutDirection {
     /// Left to right.
     #[default]
@@ -19,5 +36,177 @@ impl LayoutDirection {
     /// Whether this is right to left.
     pub fn is_rtl(self) -> bool {
         self == LayoutDirection::Rtl
+    }
+}
+
+/// A window's direction, as `Window::bisim_direction` holds it.
+#[derive(Default)]
+pub(crate) struct WindowDirection {
+    pub(crate) direction: LayoutDirection,
+    /// Whether an element has set a direction of its own with [`Styled::rtl`]
+    /// or [`Styled::ltr`]. Until one does, the direction in effect anywhere
+    /// is the window's, and it is read without resolving the text style, so
+    /// a window that never mirrors pays nothing for it.
+    pub(crate) set_by_an_element: Cell<bool>,
+}
+
+impl Window {
+    /// Sets the direction this window's elements are laid out in when no
+    /// ancestor sets one with [`Styled::rtl`] or [`Styled::ltr`]. Changing it
+    /// draws the whole window again.
+    pub fn set_layout_direction(&mut self, direction: LayoutDirection) {
+        if self.bisim_direction.direction != direction {
+            self.bisim_direction.direction = direction;
+            self.refresh();
+        }
+    }
+
+    /// The direction in effect: while an element draws, the one its
+    /// ancestors set or the window's; outside drawing, the window's.
+    pub fn layout_direction(&self) -> LayoutDirection {
+        current(self)
+    }
+}
+
+/// The direction in effect where the window is drawing.
+pub(crate) fn current(window: &Window) -> LayoutDirection {
+    let window_direction = window.bisim_direction.direction;
+    if !window.bisim_direction.set_by_an_element.get() {
+        return window_direction;
+    }
+    crate::fast::text_style::text_style(window)
+        .direction
+        .unwrap_or(window_direction)
+}
+
+/// Sets the direction of an element and its children, for [`Styled::rtl`]
+/// and [`Styled::ltr`].
+pub(crate) fn set<S: Styled>(mut element: S, direction: LayoutDirection) -> S {
+    element.text_style().direction = Some(direction);
+    element
+}
+
+/// Resolves an element's direction into its computed style, mirroring the
+/// style when the element is right to left. Called on every style an
+/// element computes, which is fresh each time, so it is mirrored once.
+pub(crate) fn mirror_style(style: &mut Style, window: &Window) {
+    let direction = match style.text.direction {
+        Some(direction) => {
+            // Set before its children compute their styles, which inherit it.
+            window.bisim_direction.set_by_an_element.set(true);
+            direction
+        }
+        None => current(window),
+    };
+    style.direction = direction;
+    if direction.is_rtl() {
+        mirror(style);
+    }
+}
+
+/// Swaps the left and right sides of everything in `style` that has them.
+pub(crate) fn mirror(style: &mut Style) {
+    swap_edges(&mut style.padding);
+    swap_edges(&mut style.margin);
+    swap_edges(&mut style.inset);
+    swap_edges(&mut style.border_widths);
+    swap_corners(&mut style.corner_radii);
+    for shadow in &mut style.box_shadow {
+        shadow.offset = point(-shadow.offset.x, shadow.offset.y);
+    }
+}
+
+fn swap_edges<T: Clone + std::fmt::Debug + Default + PartialEq>(edges: &mut Edges<T>) {
+    mem::swap(&mut edges.left, &mut edges.right);
+}
+
+fn swap_corners<T: Clone + std::fmt::Debug + Default + PartialEq>(corners: &mut Corners<T>) {
+    mem::swap(&mut corners.top_left, &mut corners.top_right);
+    mem::swap(&mut corners.bottom_left, &mut corners.bottom_right);
+}
+
+/// Feeds the direction a node is laid out in to the layout fingerprint
+/// `fast::layout` keeps retained nodes by, which has to see every field the
+/// conversion to a Taffy style reads.
+pub(crate) fn hash_direction(style: &Style, hasher: &mut impl std::hash::Hasher) {
+    std::hash::Hash::hash(&style.direction, hasher);
+}
+
+/// The direction Taffy lays a node with `style` out in.
+pub(crate) fn taffy_direction(style: &Style) -> taffy::style::Direction {
+    match style.direction {
+        LayoutDirection::Ltr => taffy::style::Direction::Ltr,
+        LayoutDirection::Rtl => taffy::style::Direction::Rtl,
+    }
+}
+
+/// The edge a line of `text` aligns to, given the alignment `align` asked
+/// for in left-to-right terms.
+///
+/// `TextAlign::Left`, the default, is the start of the paragraph: the side
+/// its first strong character reads from, like HTML's `dir="auto"` with
+/// `text-align: start`, so a Persian paragraph aligns right even in a
+/// left-to-right window and an English one left even in a right-to-left
+/// window; a paragraph without a strong character (digits, punctuation)
+/// starts where the layout does. `TextAlign::Right` is the end of the layout
+/// direction, mirrored to the left in a right-to-left subtree.
+pub(crate) fn line_align(align: TextAlign, text: &str, window: &Window) -> TextAlign {
+    let layout = current(window);
+    resolve_align(align, layout, crate::bisim::bidi::paragraph_direction(text))
+}
+
+/// [`line_align`], given the layout direction and the paragraph's.
+pub(crate) fn resolve_align(
+    align: TextAlign,
+    layout: LayoutDirection,
+    paragraph: Option<LayoutDirection>,
+) -> TextAlign {
+    match align {
+        TextAlign::Center => TextAlign::Center,
+        TextAlign::Right => match layout {
+            LayoutDirection::Ltr => TextAlign::Right,
+            LayoutDirection::Rtl => TextAlign::Left,
+        },
+        TextAlign::Left => match paragraph.unwrap_or(layout) {
+            LayoutDirection::Ltr => TextAlign::Left,
+            LayoutDirection::Rtl => TextAlign::Right,
+        },
+    }
+}
+
+/// Mirrors where an `anchored` element goes in a right-to-left subtree: the
+/// corner of the target it attaches to, its anchor corner and its offset flip
+/// horizontally. A position given in window coordinates stays where it is,
+/// and the element grows from it the other way. An element placed where it
+/// is laid out keeps its anchor: its layout is mirrored already. Called once,
+/// as the element requests its layout.
+pub(crate) fn mirror_anchored(anchored: &mut Anchored, window: &Window) {
+    if !current(window).is_rtl() {
+        return;
+    }
+    match &mut anchored.placement {
+        crate::elements::Placement::InPlace => {}
+        crate::elements::Placement::At(_) => anchored.anchor = mirror_anchor(anchored.anchor),
+        crate::elements::Placement::Attached { corner, .. } => {
+            *corner = mirror_anchor(*corner);
+            anchored.anchor = mirror_anchor(anchored.anchor);
+        }
+    }
+    if let Some(offset) = &mut anchored.offset {
+        offset.x = -offset.x;
+    }
+}
+
+/// The corner across the vertical axis from `anchor`.
+pub(crate) fn mirror_anchor(anchor: Anchor) -> Anchor {
+    match anchor {
+        Anchor::TopLeft => Anchor::TopRight,
+        Anchor::TopRight => Anchor::TopLeft,
+        Anchor::BottomLeft => Anchor::BottomRight,
+        Anchor::BottomRight => Anchor::BottomLeft,
+        Anchor::LeftCenter => Anchor::RightCenter,
+        Anchor::RightCenter => Anchor::LeftCenter,
+        Anchor::TopCenter => Anchor::TopCenter,
+        Anchor::BottomCenter => Anchor::BottomCenter,
     }
 }

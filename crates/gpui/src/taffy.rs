@@ -520,6 +520,7 @@ impl ToTaffy<taffy::style::Style> for Style {
                 .as_ref()
                 .map(|location| to_grid_line(&location.column))
                 .unwrap_or_default(),
+            direction: crate::bisim::direction::taffy_direction(self),
             ..Default::default()
         }
     }

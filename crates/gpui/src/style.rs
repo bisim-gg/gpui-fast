@@ -312,6 +312,9 @@ pub struct Style {
     /// The grid location of this element
     pub grid_location: Option<GridLocation>,
 
+    /// The direction this element lays its children out in, resolved from `text.direction`
+    pub direction: crate::bisim::direction::LayoutDirection,
+
     /// Whether to draw a red debugging outline around this element
     #[cfg(debug_assertions)]
     pub debug: bool,
@@ -480,6 +483,9 @@ pub struct TextStyle {
 
     /// The number of lines to display before truncating the text
     pub line_clamp: Option<usize>,
+
+    /// The direction to lay out in, inherited; `None` is the window's
+    pub direction: Option<crate::bisim::direction::LayoutDirection>,
 }
 
 impl Default for TextStyle {
@@ -501,6 +507,7 @@ impl Default for TextStyle {
             text_overflow: None,
             text_align: TextAlign::default(),
             line_clamp: None,
+            direction: None,
         }
     }
 }
@@ -812,6 +819,7 @@ impl Default for Style {
             grid_rows: None,
             grid_cols: None,
             grid_location: None,
+            direction: crate::bisim::direction::LayoutDirection::Ltr,
 
             #[cfg(debug_assertions)]
             debug: false,

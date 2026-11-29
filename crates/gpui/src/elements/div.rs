@@ -3699,6 +3699,7 @@ impl Interactivity {
             }
         }
 
+        crate::bisim::direction::mirror_style(&mut style, window);
         style
     }
 

@@ -1438,6 +1438,7 @@ fn layout_fingerprint(style: &Style, rem_size: Pixels, scale_factor: f32) -> u64
         }
         None => 0u8.hash(hasher),
     }
+    crate::bisim::direction::hash_direction(style, hasher);
     hasher.finish()
 }
 

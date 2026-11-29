@@ -1,0 +1,188 @@
+//! Tests of `bisim::direction`: mirroring a layout right to left.
+
+use crate::bisim::direction::{mirror, mirror_anchor, resolve_align};
+use crate::{
+    Anchor, AnyWindowHandle, AppContext as _, Bounds, Context, IntoElement, LayoutDirection,
+    ParentElement as _, Pixels, Render, Style, Styled as _, TestAppContext, TextAlign, Window,
+    WindowHandle, canvas, div, point, px,
+};
+use std::{cell::RefCell, rc::Rc};
+
+type Probes = Rc<RefCell<Vec<Bounds<Pixels>>>>;
+
+/// A 200px wide row of three boxes 10, 20 and 30px wide, the first with a
+/// 7px left padding around a probe, then a box marked `.ltr()` holding two
+/// more boxes.
+struct Row {
+    probes: Probes,
+}
+
+fn probe(probes: &Probes, ix: usize, width: f32) -> impl IntoElement {
+    let probes = probes.clone();
+    canvas(
+        move |bounds, _, _| {
+            let mut probes = probes.borrow_mut();
+            if probes.len() <= ix {
+                probes.resize(ix + 1, Bounds::default());
+            }
+            probes[ix] = bounds;
+        },
+        |_, _, _, _| {},
+    )
+    .w(px(width))
+    .h(px(10.))
+}
+
+impl Render for Row {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let probes = &self.probes;
+        div()
+            .flex()
+            .flex_col()
+            .w(px(200.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .child(div().pl(px(7.)).child(probe(probes, 0, 10.)))
+                    .child(probe(probes, 1, 20.))
+                    .child(probe(probes, 2, 30.)),
+            )
+            .child(
+                div()
+                    .ltr()
+                    .flex()
+                    .flex_row()
+                    .child(probe(probes, 3, 10.))
+                    .child(probe(probes, 4, 20.)),
+            )
+    }
+}
+
+fn draw(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+}
+
+/// Each probe's left edge, from the column's: the `.ltr()` box's first probe
+/// is on it. (A right-to-left window puts the 200px column on its right.)
+fn lefts(probes: &Probes) -> Vec<f32> {
+    let probes = probes.borrow();
+    let column_left = probes[3].origin.x;
+    probes
+        .iter()
+        .map(|bounds| (bounds.origin.x - column_left).as_f32())
+        .collect()
+}
+
+fn set_direction(cx: &mut TestAppContext, window: WindowHandle<Row>, direction: LayoutDirection) {
+    cx.update_window(window.into(), |_, window, _| {
+        window.set_layout_direction(direction)
+    })
+    .unwrap();
+    draw(cx, window.into());
+}
+
+#[test]
+fn a_right_to_left_window_mirrors_rows_and_padding_and_switches_back() {
+    let mut cx = TestAppContext::single();
+    let probes = Probes::default();
+    let window = cx.add_window({
+        let probes = probes.clone();
+        move |_, _| Row { probes }
+    });
+    draw(&mut cx, window.into());
+    assert_eq!(lefts(&probes), [7., 17., 37., 0., 10.]);
+
+    set_direction(&mut cx, window, LayoutDirection::Rtl);
+    // The row runs from the right, the first box's padding is on its right,
+    // and the `.ltr()` box keeps its own order (it fills the column's width).
+    assert_eq!(lefts(&probes), [183., 163., 133., 0., 10.]);
+    let column_left = probes.borrow()[3].origin.x;
+    let window_width = cx
+        .update_window(window.into(), |_, window, _| window.viewport_size().width)
+        .unwrap();
+    assert_eq!(column_left, window_width - px(200.));
+    assert_eq!(
+        cx.update_window(window.into(), |_, window, _| window.layout_direction())
+            .unwrap(),
+        LayoutDirection::Rtl
+    );
+
+    set_direction(&mut cx, window, LayoutDirection::Ltr);
+    assert_eq!(lefts(&probes), [7., 17., 37., 0., 10.]);
+}
+
+#[test]
+fn mirroring_swaps_sides_corners_and_shadow_offsets() {
+    let mut style = Style::default();
+    style.padding.left = px(1.).into();
+    style.margin.right = px(2.).into();
+    style.inset.left = px(3.).into();
+    style.border_widths.right = px(4.).into();
+    style.corner_radii.top_left = px(5.).into();
+    style.corner_radii.bottom_right = px(6.).into();
+    style.box_shadow = vec![crate::BoxShadow {
+        color: crate::black(),
+        offset: point(px(8.), px(9.)),
+        blur_radius: px(0.),
+        spread_radius: px(0.),
+        inset: false,
+    }];
+    mirror(&mut style);
+    assert_eq!(style.padding.right, px(1.).into());
+    assert_eq!(style.padding.left, px(0.).into());
+    assert_eq!(style.margin.left, px(2.).into());
+    assert_eq!(style.inset.right, px(3.).into());
+    assert_eq!(style.border_widths.left, px(4.).into());
+    assert_eq!(style.corner_radii.top_right, px(5.).into());
+    assert_eq!(style.corner_radii.bottom_left, px(6.).into());
+    assert_eq!(style.box_shadow[0].offset, point(px(-8.), px(9.)));
+}
+
+#[test]
+fn text_aligns_to_its_paragraphs_start() {
+    use LayoutDirection::{Ltr, Rtl};
+    // A Persian paragraph starts on the right, in either window.
+    assert_eq!(
+        resolve_align(TextAlign::Left, Ltr, Some(Rtl)),
+        TextAlign::Right
+    );
+    assert_eq!(
+        resolve_align(TextAlign::Left, Rtl, Some(Rtl)),
+        TextAlign::Right
+    );
+    // An English one on the left, in either window.
+    assert_eq!(
+        resolve_align(TextAlign::Left, Rtl, Some(Ltr)),
+        TextAlign::Left
+    );
+    assert_eq!(
+        resolve_align(TextAlign::Left, Ltr, Some(Ltr)),
+        TextAlign::Left
+    );
+    // Digits and punctuation start where the layout does.
+    assert_eq!(resolve_align(TextAlign::Left, Rtl, None), TextAlign::Right);
+    assert_eq!(resolve_align(TextAlign::Left, Ltr, None), TextAlign::Left);
+    // The end of the layout mirrors; the center does not.
+    assert_eq!(
+        resolve_align(TextAlign::Right, Rtl, Some(Ltr)),
+        TextAlign::Left
+    );
+    assert_eq!(
+        resolve_align(TextAlign::Right, Ltr, Some(Rtl)),
+        TextAlign::Right
+    );
+    assert_eq!(
+        resolve_align(TextAlign::Center, Rtl, Some(Rtl)),
+        TextAlign::Center
+    );
+}
+
+#[test]
+fn anchors_mirror_across_the_vertical_axis() {
+    assert_eq!(mirror_anchor(Anchor::TopLeft), Anchor::TopRight);
+    assert_eq!(mirror_anchor(Anchor::BottomRight), Anchor::BottomLeft);
+    assert_eq!(mirror_anchor(Anchor::LeftCenter), Anchor::RightCenter);
+    assert_eq!(mirror_anchor(Anchor::TopCenter), Anchor::TopCenter);
+}

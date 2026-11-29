@@ -141,6 +141,7 @@ impl ShapedLine {
             &mut Window,
         ),
     ) -> Result<()> {
+        let align = crate::bisim::direction::line_align(align, &self.text, window);
         paint_line(
             origin,
             &self.layout,
@@ -168,6 +169,7 @@ impl ShapedLine {
         if !has_background(&self.decoration_runs) {
             return Ok(());
         }
+        let align = crate::bisim::direction::line_align(align, &self.text, window);
         paint_line_background(
             origin,
             &self.layout,
@@ -475,6 +477,7 @@ impl WrappedLine {
             Some(bounds) => Some(bounds.size.width),
             None => self.layout.wrap_width,
         };
+        let align = crate::bisim::direction::line_align(align, &self.text, window);
 
         paint_line(
             origin,
@@ -510,6 +513,7 @@ impl WrappedLine {
         if !has_background(&self.decoration_runs) {
             return Ok(());
         }
+        let align = crate::bisim::direction::line_align(align, &self.text, window);
         paint_line_background(
             origin,
             &self.layout.unwrapped_layout,

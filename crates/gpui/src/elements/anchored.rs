@@ -17,15 +17,15 @@ pub struct AnchoredState {
 /// will avoid overflowing the window bounds.
 pub struct Anchored {
     children: SmallVec<[AnyElement; 2]>,
-    anchor: Anchor,
+    pub(crate) anchor: Anchor,
     fit_mode: AnchoredFitMode,
-    placement: Placement,
+    pub(crate) placement: Placement,
     position_mode: AnchoredPositionMode,
-    offset: Option<Point<Pixels>>,
+    pub(crate) offset: Option<Point<Pixels>>,
 }
 
 #[derive(Clone, Copy)]
-enum Placement {
+pub(crate) enum Placement {
     InPlace,
     At(Point<Pixels>),
     Attached {
@@ -128,6 +128,7 @@ impl Element for Anchored {
         window: &mut Window,
         cx: &mut App,
     ) -> (crate::LayoutId, Self::RequestLayoutState) {
+        crate::bisim::direction::mirror_anchored(self, window);
         let child_layout_ids = self
             .children
             .iter_mut()

@@ -134,6 +134,16 @@ pub trait Styled: Sized {
         self.text_align(TextAlign::Right)
     }
 
+    /// Lays this element and its children out right to left, mirrored
+    fn rtl(self) -> Self {
+        crate::bisim::direction::set(self, crate::bisim::direction::LayoutDirection::Rtl)
+    }
+
+    /// Lays this element and its children out left to right, unmirrored
+    fn ltr(self) -> Self {
+        crate::bisim::direction::set(self, crate::bisim::direction::LayoutDirection::Ltr)
+    }
+
     /// Sets the truncate to prevent text from wrapping and truncate overflowing text with an ellipsis (…) if needed.
     /// [Docs](https://tailwindcss.com/docs/text-overflow#truncate)
     fn truncate(self) -> Self {
