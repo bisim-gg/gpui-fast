@@ -9,6 +9,7 @@
 //! Every upstream file Bisim changes, and why, is listed in `docs/bisim.md`.
 
 pub(crate) mod bidi;
+pub(crate) mod decorations;
 pub(crate) mod direction;
 
 #[cfg(test)]
