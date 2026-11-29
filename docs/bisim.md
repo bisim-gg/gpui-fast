@@ -238,7 +238,13 @@ showing a `MessageScroller`, a `Button`, and a box with GPUI Kit's
 
 So an application on GPUI Kit sets GPUI Kit's direction left to right
 (`gpui_base::LayoutDirection::Ltr.set_global(cx)`) and this branch's right
-to left, or the reverse; which one owns direction is a decision still open.
+to left, or the reverse. Bisim's app does the first (decided 2026-11-30):
+this branch owns direction, so app code is written left to right and
+mirrors as a whole, paragraphs keep their own direction as on the web, and
+GPUI Kit's direction is forced left to right after `gpui_kit::init` on every
+machine, a Persian Windows included. The cost is GPUI Kit's own
+direction-aware parts: its positioner, arrow keys and chevrons stay left to
+right and are handled in the app where they show.
 Scrolling the scroller by wheel and its scrollbar's side in a right-to-left
 window were not seen: the wheel could not be driven from a script here.
 
