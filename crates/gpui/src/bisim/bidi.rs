@@ -1,0 +1,1049 @@
+//! Bidirectional text (Unicode UAX #9) on top of shaped lines.
+//!
+//! A platform shaper hands back a line's glyphs in visual order, left to
+//! right, each with the byte index of the character cluster it draws (on
+//! Windows since Zed PR #67281). Upstream GPUI then treats the line as if
+//! visual and logical order were the same, which they are not for Persian,
+//! Arabic or Hebrew. From the glyphs and the text, this module works out:
+//!
+//! - a paragraph's base direction, from its first strong character (UAX #9
+//!   P2 and P3, as HTML's `dir="auto"` does), and shaping a right-to-left
+//!   paragraph with that base direction on every platform;
+//! - caret stops: where the caret goes for each character boundary, so that
+//!   caret placement, hit testing and selection ranges work in right-to-left
+//!   and mixed text (ported from Zed PR #57239, which upstream closed without
+//!   merging);
+//! - splitting a shaped line so that both halves keep their visual order;
+//! - wrapping a paragraph with right-to-left text in logical order, each row
+//!   put in visual order on its own (UAX #9 L1 and L2), so that a wrapped
+//!   Persian paragraph reads from its top row down.
+//!
+//! None of it changes a line without right-to-left characters or bidi
+//! controls: those keep upstream's code paths.
+
+use crate::{
+    FontRun, LayoutDirection, LineLayout, LineLayoutCache, LineWrapper, Pixels, Point, ShapedGlyph,
+    ShapedLine, ShapedRun, WrapBoundary, WrappedLine, WrappedLineLayout, point,
+};
+use smallvec::SmallVec;
+use std::{cmp::Ordering, ops::Range, sync::Arc};
+use unicode_bidi::{BidiClass, BidiInfo};
+
+/// Opens an explicit right-to-left embedding (UAX #9 X2).
+const RLE: char = '\u{202B}';
+/// A strong right-to-left mark, so trailing spaces stay inside the paragraph.
+const RLM: char = '\u{200F}';
+/// Closes the embedding [`RLE`] opened.
+const PDF: char = '\u{202C}';
+
+/// Whether `text` holds a right-to-left character or a bidi control, the only
+/// characters that can make visual order differ from logical order.
+pub(crate) fn has_bidi(text: &str) -> bool {
+    !text.is_ascii()
+        && text.chars().any(|character| {
+            matches!(
+                character,
+                '\u{0590}'..='\u{08ff}'
+                    | '\u{200e}'..='\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2066}'..='\u{2069}'
+                    | '\u{fb1d}'..='\u{fdff}'
+                    | '\u{fe70}'..='\u{fefc}'
+                    | '\u{10800}'..='\u{10fff}'
+                    | '\u{1e800}'..='\u{1efff}'
+            )
+        })
+}
+
+/// The direction of a paragraph's first strong character, skipping isolates
+/// (UAX #9 P2 and P3), or `None` when it has none: digits, punctuation and
+/// spaces only.
+pub(crate) fn paragraph_direction(text: &str) -> Option<LayoutDirection> {
+    if text.is_ascii() {
+        return text
+            .bytes()
+            .any(|byte| byte.is_ascii_alphabetic())
+            .then_some(LayoutDirection::Ltr);
+    }
+    let mut isolates = 0usize;
+    for character in text.chars() {
+        match unicode_bidi::bidi_class(character) {
+            BidiClass::LRI | BidiClass::RLI | BidiClass::FSI => isolates += 1,
+            BidiClass::PDI => isolates = isolates.saturating_sub(1),
+            BidiClass::B => break,
+            BidiClass::L if isolates == 0 => return Some(LayoutDirection::Ltr),
+            BidiClass::R | BidiClass::AL if isolates == 0 => return Some(LayoutDirection::Rtl),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Shapes `text` as the line layout cache would, with the paragraph's own
+/// base direction.
+///
+/// DirectWrite lays every line out with a left-to-right base direction, so a
+/// Persian line ending in "!" got the "!" on its right and a parenthesis
+/// around Persian text mirrored the wrong way. A paragraph whose first strong
+/// character is right-to-left is shaped inside a right-to-left embedding
+/// instead, which every platform's bidi algorithm honours, and the embedding's
+/// controls are taken out of the result again.
+pub(crate) fn shape_line(
+    cache: &LineLayoutCache,
+    text: &str,
+    font_size: Pixels,
+    runs: &[FontRun],
+) -> LineLayout {
+    if runs.is_empty() || !has_bidi(text) {
+        return crate::fast::text::shape_line(cache, text, font_size, runs);
+    }
+    if paragraph_direction(text) != Some(LayoutDirection::Rtl) {
+        let mut layout = crate::fast::text::shape_line(cache, text, font_size, runs);
+        in_visual_order(&mut layout);
+        return layout;
+    }
+    let mut embedded = String::with_capacity(text.len() + 9);
+    embedded.push(RLE);
+    embedded.push_str(text);
+    embedded.push(RLM);
+    embedded.push(PDF);
+    let mut embedded_runs = SmallVec::<[FontRun; 4]>::from(runs);
+    embedded_runs[0].len += RLE.len_utf8();
+    if let Some(last) = embedded_runs.last_mut() {
+        last.len += RLM.len_utf8() + PDF.len_utf8();
+    }
+    let layout = crate::fast::text::shape_line(cache, &embedded, font_size, &embedded_runs);
+    let mut layout = unembed(layout, RLE.len_utf8(), text.len());
+    in_visual_order(&mut layout);
+    layout
+}
+
+/// Puts a line's runs, and each run's glyphs, in visual order, left to right.
+///
+/// A shaper may hand a line's runs over in logical order (DirectWrite does,
+/// for runs split by font or style in a right-to-left paragraph), while
+/// painting draws decorations from one glyph to the next in the order the
+/// runs hold them, and wrapping walks them the same way: an underline across
+/// a Persian word was drawn from its first glyph back to the run before it.
+pub(crate) fn in_visual_order(layout: &mut LineLayout) {
+    for run in &mut layout.runs {
+        run.glyphs
+            .sort_by(|a, b| by_x(&a.position.x, &b.position.x));
+    }
+    layout.runs.sort_by(|a, b| {
+        let left = |run: &ShapedRun| run.glyphs.first().map(|glyph| glyph.position.x);
+        match (left(a), left(b)) {
+            (Some(a), Some(b)) => by_x(&a, &b),
+            _ => Ordering::Equal,
+        }
+    });
+}
+
+/// Takes the glyphs of the controls around `start..start + len` out of
+/// `layout` and rebases the rest to `start`.
+pub(crate) fn unembed(mut layout: LineLayout, start: usize, len: usize) -> LineLayout {
+    for run in &mut layout.runs {
+        run.glyphs
+            .retain(|glyph| glyph.index >= start && glyph.index < start + len);
+        for glyph in &mut run.glyphs {
+            glyph.index -= start;
+        }
+    }
+    layout.runs.retain(|run| !run.glyphs.is_empty());
+    layout.len = len;
+    layout
+}
+
+/// A place the caret can stand: a logical byte index and where it shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct IndexPosition {
+    /// The logical UTF-8 byte index.
+    pub(crate) index: usize,
+    /// The visual x position for this logical boundary.
+    pub(crate) x: Pixels,
+}
+
+/// The caret stops of one row of a line: every character boundary, in
+/// logical order and in visual order. A boundary where two visual runs meet
+/// has a stop on each side.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CaretStops {
+    /// Sorted by logical UTF-8 byte index.
+    pub(crate) by_index: Vec<IndexPosition>,
+    /// Sorted by visual x position.
+    pub(crate) by_x: Vec<IndexPosition>,
+}
+
+/// A row of a line: its glyphs in storage order (from `glyphs.start` to
+/// `glyphs.end` of the line's glyphs, flattened), the x span it covers and
+/// the text it shows.
+#[derive(Clone, Debug)]
+pub(crate) struct Row {
+    pub(crate) glyphs: Range<usize>,
+    pub(crate) x: Range<Pixels>,
+    pub(crate) logical: Range<usize>,
+}
+
+fn by_x(a: &Pixels, b: &Pixels) -> Ordering {
+    a.partial_cmp(b).unwrap_or(Ordering::Equal)
+}
+
+/// The caret stops of the glyphs `glyphs`, which show `logical` of `text`
+/// between `x.start` and `x.end`, as Zed PR #57239 computes them for a whole
+/// line: for each visual run of the row, a left-to-right run puts a boundary
+/// on the left edge of the glyph that begins there, and a right-to-left run
+/// on the left edge of the glyph just before it, its run start on the run's
+/// right edge.
+fn row_stops(
+    bidi: &BidiInfo,
+    text: &str,
+    glyphs: &[&ShapedGlyph],
+    logical: Range<usize>,
+    x: Range<Pixels>,
+    stops: &mut Vec<IndexPosition>,
+) {
+    let mut sorted = glyphs.to_vec();
+    sorted.sort_by(|a, b| by_x(&a.position.x, &b.position.x));
+    let edges = sorted
+        .iter()
+        .enumerate()
+        .map(|(ix, glyph)| {
+            let right = sorted.get(ix + 1).map_or(x.end, |next| next.position.x);
+            (glyph.index, glyph.position.x, right)
+        })
+        .collect::<Vec<_>>();
+
+    for paragraph in &bidi.paragraphs {
+        let start = paragraph.range.start.max(logical.start);
+        let end = paragraph.range.end.min(logical.end);
+        if start >= end {
+            continue;
+        }
+        let (levels, visual_runs) = bidi.visual_runs(paragraph, start..end);
+        for visual_run in visual_runs {
+            let Some(level) = levels.get(visual_run.start) else {
+                continue;
+            };
+            let run_glyphs = edges
+                .iter()
+                .filter(|(index, _, _)| visual_run.contains(index))
+                .copied()
+                .collect::<Vec<_>>();
+            let Some(&(_, run_left, _)) = run_glyphs.first() else {
+                continue;
+            };
+            let run_right = run_glyphs.last().map_or(x.end, |(_, _, right)| *right);
+            let mut by_index = run_glyphs.clone();
+            by_index.sort_by_key(|(index, _, _)| *index);
+
+            let mut boundaries = text[visual_run.clone()]
+                .char_indices()
+                .map(|(offset, _)| visual_run.start + offset)
+                .chain([visual_run.end])
+                .collect::<Vec<_>>();
+            boundaries.sort_unstable();
+            boundaries.dedup();
+
+            let mut glyph_ix = 0;
+            for boundary in boundaries {
+                while glyph_ix < by_index.len() && by_index[glyph_ix].0 < boundary {
+                    glyph_ix += 1;
+                }
+                let x = if level.is_rtl() {
+                    if boundary == visual_run.start {
+                        run_right
+                    } else if glyph_ix > 0 {
+                        by_index[glyph_ix - 1].1
+                    } else {
+                        run_left
+                    }
+                } else if boundary == visual_run.end {
+                    run_right
+                } else {
+                    by_index
+                        .get(glyph_ix)
+                        .map_or(run_left, |(_, left, _)| *left)
+                };
+                stops.push(IndexPosition { index: boundary, x });
+            }
+        }
+    }
+}
+
+impl CaretStops {
+    fn from_unsorted(mut by_index: Vec<IndexPosition>) -> Self {
+        by_index.sort_by(|a, b| a.index.cmp(&b.index).then_with(|| by_x(&a.x, &b.x)));
+        by_index.dedup_by(|a, b| a.index == b.index && a.x == b.x);
+        let mut by_x_positions = by_index.clone();
+        by_x_positions.sort_by(|a, b| by_x(&a.x, &b.x).then_with(|| a.index.cmp(&b.index)));
+        Self {
+            by_index,
+            by_x: by_x_positions,
+        }
+    }
+
+    /// The caret stops of a whole, unwrapped line showing `text`, or `None`
+    /// when the text can't be reordered and upstream's glyph walk is right.
+    pub(crate) fn for_line(layout: &LineLayout, text: &str) -> Option<Self> {
+        if text.is_empty() || layout.len != text.len() || !has_bidi(text) {
+            return None;
+        }
+        let bidi = BidiInfo::new(text, None);
+        if !bidi.has_rtl() {
+            return None;
+        }
+        let glyphs = layout
+            .runs
+            .iter()
+            .flat_map(|run| &run.glyphs)
+            .collect::<Vec<_>>();
+        let mut stops = Vec::new();
+        row_stops(
+            &bidi,
+            text,
+            &glyphs,
+            0..text.len(),
+            Pixels::ZERO..layout.width,
+            &mut stops,
+        );
+        Some(Self::from_unsorted(stops))
+    }
+
+    /// The caret stops of each row of `rows`.
+    fn for_rows(layout: &LineLayout, text: &str, rows: &[Row]) -> Vec<Self> {
+        let bidi = BidiInfo::new(text, None);
+        let glyphs = layout
+            .runs
+            .iter()
+            .flat_map(|run| &run.glyphs)
+            .collect::<Vec<_>>();
+        rows.iter()
+            .map(|row| {
+                let mut stops = Vec::new();
+                row_stops(
+                    &bidi,
+                    text,
+                    &glyphs[row.glyphs.clone()],
+                    row.logical.clone(),
+                    row.x.clone(),
+                    &mut stops,
+                );
+                Self::from_unsorted(stops)
+            })
+            .collect()
+    }
+
+    /// The index of the character under `x`, as [`LineLayout::index_for_x`]
+    /// finds it, `None` at or past `width`.
+    pub(crate) fn index_for_x(&self, x: Pixels, width: Pixels) -> Option<usize> {
+        if x >= width {
+            return None;
+        }
+        let positions = &self.by_x;
+        if let Some(group) = exact_visual_group(positions, x) {
+            return Some(preferred_index_for_visual_group(positions, group));
+        }
+        let mut left = *positions.first()?;
+        for right in positions.iter().copied().skip(1) {
+            if right.x == left.x {
+                left = right;
+                continue;
+            }
+            if x < right.x {
+                return Some(left.index.min(right.index));
+            }
+            left = right;
+        }
+        Some(left.index)
+    }
+
+    /// The character boundary closest to `x`, as
+    /// [`LineLayout::closest_index_for_x`] finds it.
+    pub(crate) fn closest_index_for_x(&self, x: Pixels) -> usize {
+        let positions = &self.by_x;
+        if let Some(group) = exact_visual_group(positions, x) {
+            return preferred_index_for_visual_group(positions, group);
+        }
+        let Some(mut left) = positions.first().copied() else {
+            return 0;
+        };
+        if x < left.x {
+            return left.index;
+        }
+        for right in positions.iter().copied().skip(1) {
+            if right.x == left.x {
+                left = right;
+                continue;
+            }
+            if x < right.x {
+                return if right.x - x < x - left.x {
+                    right.index
+                } else {
+                    left.index
+                };
+            }
+            left = right;
+        }
+        left.index
+    }
+
+    /// Where the caret shows for `index`: the rightmost of its stops, or the
+    /// stop of the next boundary when `index` falls inside a cluster.
+    pub(crate) fn x_for_index(&self, index: usize) -> Option<Pixels> {
+        if let Some(position) = self
+            .by_index
+            .iter()
+            .filter(|position| position.index == index)
+            .max_by(|a, b| by_x(&a.x, &b.x))
+        {
+            return Some(position.x);
+        }
+        self.by_index
+            .iter()
+            .filter(|position| position.index > index)
+            .min_by_key(|position| position.index)
+            .map(|position| position.x)
+    }
+
+    /// The index on the left of the visual boundary at `x`.
+    pub(crate) fn index_before_visual_boundary(&self, x: Pixels) -> usize {
+        if let Some(group) = exact_visual_group(&self.by_x, x) {
+            self.by_x[group.start].index
+        } else {
+            self.closest_index_for_x(x)
+        }
+    }
+
+    /// The index on the right of the visual boundary at `x`.
+    pub(crate) fn index_after_visual_boundary(&self, x: Pixels) -> usize {
+        if let Some(group) = exact_visual_group(&self.by_x, x) {
+            self.by_x[group.end - 1].index
+        } else {
+            self.closest_index_for_x(x)
+        }
+    }
+
+    /// The visual x ranges a logical byte range covers, left to right.
+    pub(crate) fn x_ranges_for_range(&self, range: Range<usize>) -> SmallVec<[Range<Pixels>; 2]> {
+        let mut ranges = SmallVec::new();
+        if range.start >= range.end {
+            return ranges;
+        }
+        for adjacent in self.by_x.windows(2) {
+            let left = adjacent[0];
+            let right = adjacent[1];
+            if left.x == right.x {
+                continue;
+            }
+            let logical_start = left.index.min(right.index);
+            let logical_end = left.index.max(right.index);
+            if logical_start < range.end && range.start < logical_end {
+                push_x_range(&mut ranges, left.x, right.x);
+            }
+        }
+        ranges
+    }
+}
+
+fn exact_visual_group(positions: &[IndexPosition], x: Pixels) -> Option<Range<usize>> {
+    let start = positions.iter().position(|position| position.x == x)?;
+    let end = positions[start..]
+        .iter()
+        .position(|position| position.x != x)
+        .map_or(positions.len(), |offset| start + offset);
+    Some(start..end)
+}
+
+fn preferred_index_for_visual_group(positions: &[IndexPosition], group: Range<usize>) -> usize {
+    if group.len() == 1 {
+        return positions[group.start].index;
+    }
+    let previous_interval = group
+        .start
+        .checked_sub(1)
+        .map(|left_ix| (positions[left_ix], positions[group.start]));
+    let next_interval = positions
+        .get(group.end)
+        .map(|right| (positions[group.end - 1], *right));
+    if previous_interval.is_some_and(|(left, right)| left.index < right.index) {
+        positions[group.start].index
+    } else if next_interval.is_some_and(|(left, right)| left.index < right.index) {
+        positions[group.end - 1].index
+    } else {
+        positions[group.start].index
+    }
+}
+
+fn push_x_range(ranges: &mut SmallVec<[Range<Pixels>; 2]>, start_x: Pixels, end_x: Pixels) {
+    let (start_x, end_x) = if start_x <= end_x {
+        (start_x, end_x)
+    } else {
+        (end_x, start_x)
+    };
+    if start_x == end_x {
+        return;
+    }
+    if let Some(last) = ranges.last_mut()
+        && last.end == start_x
+    {
+        last.end = end_x;
+        return;
+    }
+    ranges.push(start_x..end_x);
+}
+
+/// Caret mapping of a shaped line that knows its text, so that right-to-left
+/// and mixed lines map their indices and positions in visual order. These
+/// shadow [`LineLayout`]'s methods of the same names, which a `ShapedLine`
+/// reaches through `Deref` and which walk glyphs as if they were in logical
+/// order; a line without right-to-left text answers exactly as they do.
+impl ShapedLine {
+    /// The index of the character at the given x coordinate.
+    pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
+        match CaretStops::for_line(&self.layout, &self.text) {
+            Some(stops) => stops.index_for_x(x, self.layout.width),
+            None => self.layout.index_for_x(x),
+        }
+    }
+
+    /// The character boundary closest to the given x coordinate.
+    pub fn closest_index_for_x(&self, x: Pixels) -> usize {
+        match CaretStops::for_line(&self.layout, &self.text) {
+            Some(stops) => stops.closest_index_for_x(x),
+            None => self.layout.closest_index_for_x(x),
+        }
+    }
+
+    /// The x position of the caret at the given index.
+    pub fn x_for_index(&self, index: usize) -> Pixels {
+        CaretStops::for_line(&self.layout, &self.text)
+            .and_then(|stops| stops.x_for_index(index))
+            .unwrap_or_else(|| self.layout.x_for_index(index))
+    }
+
+    /// The visual x ranges a logical byte range covers, left to right: one
+    /// range for left-to-right text, and one per visual run it crosses in
+    /// mixed text. Use it to paint a selection.
+    pub fn x_ranges_for_range(&self, range: Range<usize>) -> SmallVec<[Range<Pixels>; 2]> {
+        match CaretStops::for_line(&self.layout, &self.text) {
+            Some(stops) => stops.x_ranges_for_range(range),
+            None => {
+                let mut ranges = SmallVec::new();
+                if range.start < range.end {
+                    push_x_range(
+                        &mut ranges,
+                        self.layout.x_for_index(range.start),
+                        self.layout.x_for_index(range.end),
+                    );
+                }
+                ranges
+            }
+        }
+    }
+
+    /// The paragraph direction of this line's text, from its first strong
+    /// character, or `None` when it has none.
+    pub fn paragraph_direction(&self) -> Option<LayoutDirection> {
+        paragraph_direction(&self.text)
+    }
+}
+
+/// The rows of `line`: one per wrap boundary and one more.
+pub(crate) fn rows(line: &WrappedLineLayout) -> Vec<Row> {
+    let layout = &line.unwrapped_layout;
+    let mut flat_starts = Vec::with_capacity(layout.runs.len());
+    let mut total = 0;
+    for run in &layout.runs {
+        flat_starts.push(total);
+        total += run.glyphs.len();
+    }
+    let glyph_at = |flat: usize| -> Option<&ShapedGlyph> {
+        let run_ix = flat_starts
+            .partition_point(|start| *start <= flat)
+            .checked_sub(1)?;
+        layout.runs[run_ix].glyphs.get(flat - flat_starts[run_ix])
+    };
+    let mut starts = vec![0];
+    for boundary in &line.wrap_boundaries {
+        if let Some(start) = flat_starts.get(boundary.run_ix) {
+            starts.push(start + boundary.glyph_ix);
+        }
+    }
+    let mut rows = Vec::with_capacity(starts.len());
+    for (row_ix, &start) in starts.iter().enumerate() {
+        let end = starts.get(row_ix + 1).copied().unwrap_or(total);
+        let x_start = if row_ix == 0 {
+            Pixels::ZERO
+        } else {
+            glyph_at(start).map_or(layout.width, |glyph| glyph.position.x)
+        };
+        let x_end = if end < total {
+            glyph_at(end).map_or(layout.width, |glyph| glyph.position.x)
+        } else {
+            layout.width
+        };
+        let logical_start = if row_ix == 0 {
+            0
+        } else {
+            (start..end)
+                .filter_map(glyph_at)
+                .map(|glyph| glyph.index)
+                .min()
+                .unwrap_or(layout.len)
+        };
+        rows.push(Row {
+            glyphs: start..end,
+            x: x_start..x_end,
+            logical: logical_start..layout.len,
+        });
+    }
+    for row_ix in 1..rows.len() {
+        let next_start = rows[row_ix].logical.start;
+        rows[row_ix - 1].logical.end = next_start;
+    }
+    rows
+}
+
+/// Caret mapping of a wrapped line that knows its text. A wrapped line with
+/// right-to-left text has its rows in logical order, each in visual order
+/// (see [`wrap_logically`]), and these find indices and positions row by
+/// row. They shadow [`WrappedLineLayout`]'s methods of the same names, which
+/// a `WrappedLine` reaches through `Deref`; a line without right-to-left
+/// text answers exactly as they do.
+impl WrappedLine {
+    /// The index corresponding to a given position in this layout for the given line height.
+    pub fn index_for_position(
+        &self,
+        position: Point<Pixels>,
+        line_height: Pixels,
+    ) -> Result<usize, usize> {
+        self.bisim_index_for_position(position, line_height, false)
+    }
+
+    /// The closest index to a given position in this layout for the given line height.
+    pub fn closest_index_for_position(
+        &self,
+        position: Point<Pixels>,
+        line_height: Pixels,
+    ) -> Result<usize, usize> {
+        self.bisim_index_for_position(position, line_height, true)
+    }
+
+    fn bisim_index_for_position(
+        &self,
+        position: Point<Pixels>,
+        line_height: Pixels,
+        closest: bool,
+    ) -> Result<usize, usize> {
+        if !self.is_bidi() {
+            return if closest {
+                self.layout
+                    .closest_index_for_position(position, line_height)
+            } else {
+                self.layout.index_for_position(position, line_height)
+            };
+        }
+        let rows = rows(&self.layout);
+        let row_ix = (position.y / line_height).max(0.) as usize;
+        let Some(row) = rows.get(row_ix) else {
+            return Err(0);
+        };
+        let stops = CaretStops::for_rows(&self.layout.unwrapped_layout, &self.text, &rows)
+            .swap_remove(row_ix);
+        let x = position.x + row.x.start;
+        if x < row.x.start {
+            Err(stops.index_after_visual_boundary(row.x.start))
+        } else if x >= row.x.end {
+            Err(stops.index_before_visual_boundary(row.x.end))
+        } else if closest {
+            Ok(stops.closest_index_for_x(x))
+        } else {
+            stops
+                .index_for_x(x, row.x.end)
+                .ok_or_else(|| stops.index_before_visual_boundary(row.x.end))
+        }
+    }
+
+    /// Returns the pixel position for the given byte index.
+    pub fn position_for_index(&self, index: usize, line_height: Pixels) -> Option<Point<Pixels>> {
+        if !self.is_bidi() {
+            return self.layout.position_for_index(index, line_height);
+        }
+        let rows = rows(&self.layout);
+        let stops = CaretStops::for_rows(&self.layout.unwrapped_layout, &self.text, &rows);
+        for (row_ix, (row, stops)) in rows.iter().zip(&stops).enumerate() {
+            if index >= row.logical.start && index <= row.logical.end {
+                let x = stops.x_for_index(index)?;
+                return Some(point(x - row.x.start, line_height * row_ix as f32));
+            }
+        }
+        None
+    }
+
+    /// The visual ranges a logical byte range covers, one per row and visual
+    /// run, each as the row it is on and its x span within that row.
+    pub fn x_ranges_for_range(&self, range: Range<usize>) -> Vec<(usize, Range<Pixels>)> {
+        if !self.is_bidi() {
+            let line = ShapedLine {
+                layout: self.layout.unwrapped_layout.clone(),
+                text: self.text.clone(),
+                decoration_runs: SmallVec::new(),
+            };
+            let rows = rows(&self.layout);
+            let mut ranges = Vec::new();
+            for (row_ix, row) in rows.iter().enumerate() {
+                for x in line.x_ranges_for_range(range.clone()) {
+                    let start = x.start.max(row.x.start);
+                    let end = x.end.min(row.x.end);
+                    if start < end {
+                        ranges.push((row_ix, start - row.x.start..end - row.x.start));
+                    }
+                }
+            }
+            return ranges;
+        }
+        let rows = rows(&self.layout);
+        let stops = CaretStops::for_rows(&self.layout.unwrapped_layout, &self.text, &rows);
+        let mut ranges = Vec::new();
+        for (row_ix, (row, stops)) in rows.iter().zip(&stops).enumerate() {
+            for x in stops.x_ranges_for_range(range.clone()) {
+                ranges.push((row_ix, x.start - row.x.start..x.end - row.x.start));
+            }
+        }
+        ranges
+    }
+
+    /// The paragraph direction of this line's text, from its first strong
+    /// character, or `None` when it has none.
+    pub fn paragraph_direction(&self) -> Option<LayoutDirection> {
+        paragraph_direction(&self.text)
+    }
+
+    fn is_bidi(&self) -> bool {
+        self.layout.unwrapped_layout.len == self.text.len() && has_bidi(&self.text)
+    }
+}
+
+/// Splits `layout` at `byte_index`, as Zed PR #57239 splits a shaped line:
+/// glyphs go to the half their byte index falls in, and each half is packed
+/// from its own left edge in the visual order it had. For a line in logical
+/// order this is [`LineLayout::split_at`]; for one with right-to-left text it
+/// keeps each half free of the other's gaps.
+pub(crate) fn split_layout(layout: &LineLayout, byte_index: usize) -> (LineLayout, LineLayout) {
+    if layout
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index))
+        .is_sorted()
+    {
+        // In logical order: upstream's split, which also keeps the room
+        // before the first glyph and after the last.
+        return layout.split_at(byte_index);
+    }
+    let mut glyph_edges = layout
+        .runs
+        .iter()
+        .enumerate()
+        .flat_map(|(run_ix, run)| {
+            run.glyphs
+                .iter()
+                .enumerate()
+                .map(move |(glyph_ix, glyph)| (run_ix, glyph_ix, glyph))
+        })
+        .collect::<Vec<_>>();
+    glyph_edges.sort_by(|a, b| by_x(&a.2.position.x, &b.2.position.x));
+
+    let mut left_positions = layout
+        .runs
+        .iter()
+        .map(|run| vec![None; run.glyphs.len()])
+        .collect::<Vec<_>>();
+    let mut right_positions = left_positions.clone();
+    let mut left_right = Pixels::ZERO;
+    let mut right_right = Pixels::ZERO;
+    let mut ix = 0;
+    while ix < glyph_edges.len() {
+        let glyph_left = glyph_edges[ix].2.position.x;
+        let mut next_ix = ix + 1;
+        while next_ix < glyph_edges.len() && glyph_edges[next_ix].2.position.x == glyph_left {
+            next_ix += 1;
+        }
+        let glyph_right = glyph_edges
+            .get(next_ix)
+            .map_or(layout.width, |(_, _, next)| next.position.x);
+        let glyph_width = glyph_right - glyph_left;
+        let group = &glyph_edges[ix..next_ix];
+
+        if group.iter().any(|(_, _, glyph)| glyph.index < byte_index) {
+            for (run_ix, glyph_ix, glyph) in group {
+                if glyph.index < byte_index {
+                    left_positions[*run_ix][*glyph_ix] =
+                        Some(left_right + (glyph.position.x - glyph_left));
+                }
+            }
+            left_right += glyph_width;
+        }
+        if group.iter().any(|(_, _, glyph)| glyph.index >= byte_index) {
+            for (run_ix, glyph_ix, glyph) in group {
+                if glyph.index >= byte_index {
+                    right_positions[*run_ix][*glyph_ix] =
+                        Some(right_right + (glyph.position.x - glyph_left));
+                }
+            }
+            right_right += glyph_width;
+        }
+        ix = next_ix;
+    }
+
+    let mut left_runs = Vec::new();
+    let mut right_runs = Vec::new();
+    for (run_ix, run) in layout.runs.iter().enumerate() {
+        let mut left_glyphs = Vec::new();
+        let mut right_glyphs = Vec::new();
+        for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
+            if let Some(x) = left_positions[run_ix][glyph_ix] {
+                left_glyphs.push(ShapedGlyph {
+                    id: glyph.id,
+                    position: point(x, glyph.position.y),
+                    index: glyph.index,
+                    is_emoji: glyph.is_emoji,
+                });
+            } else if let Some(x) = right_positions[run_ix][glyph_ix] {
+                right_glyphs.push(ShapedGlyph {
+                    id: glyph.id,
+                    position: point(x, glyph.position.y),
+                    index: glyph.index - byte_index,
+                    is_emoji: glyph.is_emoji,
+                });
+            }
+        }
+        if !left_glyphs.is_empty() {
+            left_runs.push(ShapedRun {
+                font_id: run.font_id,
+                glyphs: left_glyphs,
+            });
+        }
+        if !right_glyphs.is_empty() {
+            right_runs.push(ShapedRun {
+                font_id: run.font_id,
+                glyphs: right_glyphs,
+            });
+        }
+    }
+
+    let left = LineLayout {
+        font_size: layout.font_size,
+        width: left_right,
+        ascent: layout.ascent,
+        descent: layout.descent,
+        runs: left_runs,
+        len: byte_index,
+    };
+    let right = LineLayout {
+        font_size: layout.font_size,
+        width: right_right,
+        ascent: layout.ascent,
+        descent: layout.descent,
+        runs: right_runs,
+        len: layout.len - byte_index,
+    };
+    (left, right)
+}
+
+/// Wraps a line with right-to-left text again, in logical order.
+///
+/// Upstream wraps a line by walking its glyphs left to right, which is
+/// logical order only for left-to-right text: a Persian paragraph got its
+/// last words on its first row. A line `layout` wrapped into more than one
+/// row that holds right-to-left text is broken into rows in logical order
+/// instead, at the same break opportunities, and each row is put in visual
+/// order on its own by UAX #9 (L1, L2). The rows are laid end to end in a new
+/// unwrapped layout, a wrap boundary at the first glyph of each, so that
+/// everything that paints, measures or hit-tests a [`WrappedLineLayout`]
+/// row by row works unchanged.
+pub(crate) fn wrap_logically(
+    layout: Arc<WrappedLineLayout>,
+    text: &str,
+    max_lines: Option<usize>,
+) -> Arc<WrappedLineLayout> {
+    let Some(wrap_width) = layout.wrap_width else {
+        return layout;
+    };
+    let unwrapped = &layout.unwrapped_layout;
+    if layout.wrap_boundaries.is_empty() || unwrapped.len != text.len() || !has_bidi(text) {
+        return layout;
+    }
+    let bidi = BidiInfo::new(text, None);
+    if !bidi.has_rtl() {
+        return layout;
+    }
+
+    // The glyphs in visual order, each with its advance on the unwrapped line.
+    let mut glyphs = unwrapped
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter().map(move |glyph| (run.font_id, glyph)))
+        .collect::<Vec<_>>();
+    glyphs.sort_by(|a, b| by_x(&a.1.position.x, &b.1.position.x));
+    let advances = (0..glyphs.len())
+        .map(|ix| {
+            glyphs
+                .get(ix + 1)
+                .map_or(unwrapped.width, |next| next.1.position.x)
+                - glyphs[ix].1.position.x
+        })
+        .collect::<Vec<_>>();
+
+    // How wide each cluster is, at the byte index it begins at.
+    let mut cluster_width = vec![Pixels::ZERO; text.len() + 1];
+    let mut is_cluster_start = vec![false; text.len() + 1];
+    for ((_, glyph), advance) in glyphs.iter().zip(&advances) {
+        if glyph.index < text.len() {
+            cluster_width[glyph.index] += *advance;
+            is_cluster_start[glyph.index] = true;
+        }
+    }
+    let rows = logical_rows(
+        text,
+        &cluster_width,
+        &is_cluster_start,
+        wrap_width,
+        max_lines,
+    );
+
+    // Each row's visual runs, laid out end to end.
+    let mut runs: Vec<ShapedRun> = Vec::new();
+    let mut wrap_boundaries = SmallVec::new();
+    let mut pen = Pixels::ZERO;
+    for (row_ix, row) in rows.iter().enumerate() {
+        let mut row_started = false;
+        for paragraph in &bidi.paragraphs {
+            let start = paragraph.range.start.max(row.start);
+            let end = paragraph.range.end.min(row.end);
+            if start >= end {
+                continue;
+            }
+            let (_, visual_runs) = bidi.visual_runs(paragraph, start..end);
+            for visual_run in visual_runs {
+                for (ix, (font_id, glyph)) in glyphs.iter().enumerate() {
+                    if !visual_run.contains(&glyph.index) {
+                        continue;
+                    }
+                    let glyph = ShapedGlyph {
+                        id: glyph.id,
+                        position: point(pen, glyph.position.y),
+                        index: glyph.index,
+                        is_emoji: glyph.is_emoji,
+                    };
+                    pen += advances[ix];
+                    match runs.last_mut() {
+                        Some(run) if run.font_id == *font_id => run.glyphs.push(glyph),
+                        _ => runs.push(ShapedRun {
+                            font_id: *font_id,
+                            glyphs: vec![glyph],
+                        }),
+                    }
+                    if !row_started {
+                        row_started = true;
+                        if row_ix > 0 {
+                            let run_ix = runs.len() - 1;
+                            wrap_boundaries.push(WrapBoundary {
+                                run_ix,
+                                glyph_ix: runs[run_ix].glyphs.len() - 1,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Each glyph is placed at the sum of the advances before it in its run,
+    // taken in the order the shaper put them: the run keeps its kerning and
+    // the offsets of its marks.
+    Arc::new(WrappedLineLayout {
+        unwrapped_layout: Arc::new(LineLayout {
+            font_size: unwrapped.font_size,
+            width: pen,
+            ascent: unwrapped.ascent,
+            descent: unwrapped.descent,
+            runs,
+            len: unwrapped.len,
+        }),
+        wrap_boundaries,
+        wrap_width: layout.wrap_width,
+    })
+}
+
+/// Breaks `text` into rows no wider than `wrap_width` where it can, in
+/// logical order: at the line break opportunities that begin a cluster,
+/// spaces at a row's end hanging past it, and inside a word only when the
+/// word alone is wider than a row.
+fn logical_rows(
+    text: &str,
+    cluster_width: &[Pixels],
+    is_cluster_start: &[bool],
+    wrap_width: Pixels,
+    max_lines: Option<usize>,
+) -> Vec<Range<usize>> {
+    let mut breaks = LineWrapper::break_indices(text)
+        .filter(|index| *index > 0 && *index < text.len() && is_cluster_start[*index])
+        .collect::<Vec<_>>();
+    breaks.push(text.len());
+    breaks.dedup();
+
+    let width_of = |range: Range<usize>| -> Pixels {
+        cluster_width[range]
+            .iter()
+            .copied()
+            .fold(Pixels::ZERO, |a, b| a + b)
+    };
+    let visible_end = |range: Range<usize>| -> usize {
+        let trimmed = text[range.clone()].trim_end_matches(char::is_whitespace);
+        range.start + trimmed.len()
+    };
+    let max_rows = max_lines.unwrap_or(usize::MAX).max(1);
+
+    let mut rows = Vec::new();
+    let mut row_start = 0;
+    let mut row_width = Pixels::ZERO;
+    let mut segment_start = 0;
+    for segment_end in breaks {
+        let segment = segment_start..segment_end;
+        let segment_width = width_of(segment.clone());
+        let visible_width = width_of(segment.start..visible_end(segment.clone()));
+        if rows.len() + 1 < max_rows {
+            if row_start < segment.start && row_width + visible_width > wrap_width {
+                rows.push(row_start..segment.start);
+                row_start = segment.start;
+                row_width = Pixels::ZERO;
+            }
+            if row_start == segment.start && visible_width > wrap_width {
+                // A word wider than a row breaks between its clusters.
+                let mut cluster_row_width = Pixels::ZERO;
+                for index in segment.clone() {
+                    if !is_cluster_start[index] {
+                        continue;
+                    }
+                    let width = cluster_width[index];
+                    if index > row_start
+                        && cluster_row_width + width > wrap_width
+                        && rows.len() + 1 < max_rows
+                        && index < visible_end(segment.clone())
+                    {
+                        rows.push(row_start..index);
+                        row_start = index;
+                        cluster_row_width = Pixels::ZERO;
+                    }
+                    cluster_row_width += width;
+                }
+                row_width = width_of(row_start..segment.end);
+                segment_start = segment_end;
+                continue;
+            }
+        }
+        row_width += segment_width;
+        segment_start = segment_end;
+    }
+    rows.push(row_start..text.len());
+    rows
+}

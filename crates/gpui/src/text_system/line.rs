@@ -193,7 +193,8 @@ impl ShapedLine {
     ///   split into two with adjusted lengths.
     /// - `font_size`, `ascent`, and `descent` are copied to both halves.
     pub fn split_at(&self, byte_index: usize) -> (ShapedLine, ShapedLine) {
-        let (left_layout, right_layout) = self.layout.split_at(byte_index);
+        let (left_layout, right_layout) =
+            crate::bisim::bidi::split_layout(&self.layout, byte_index);
 
         // Partition decoration runs. A run straddling the boundary is split into two.
         let mut left_decorations = SmallVec::new();

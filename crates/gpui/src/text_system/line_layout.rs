@@ -652,6 +652,7 @@ impl LineLayoutCache {
                 wrap_boundaries,
                 wrap_width,
             });
+            let layout = crate::bisim::bidi::wrap_logically(layout, &text, max_lines);
             let key = Arc::new(CacheKey {
                 text,
                 font_size,
@@ -708,7 +709,7 @@ impl LineLayoutCache {
             layout
         } else {
             let text = SharedString::from(text);
-            let mut layout = crate::fast::text::shape_line(self, &text, font_size, runs);
+            let mut layout = crate::bisim::bidi::shape_line(self, &text, font_size, runs);
 
             if let Some(force_width) = force_width {
                 apply_force_width_to_layout(&mut layout, force_width);

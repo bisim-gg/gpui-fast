@@ -30,6 +30,7 @@ mod app;
 mod arena;
 mod asset_cache;
 mod assets;
+mod bisim;
 #[path = "fast/bounds_tree.rs"]
 mod bounds_tree;
 mod color;
@@ -121,6 +122,7 @@ pub use anyhow::Result;
 pub use app::*;
 pub use asset_cache::*;
 pub use assets::*;
+pub use bisim::direction::LayoutDirection;
 pub use color::*;
 pub use element::*;
 pub use elements::*;
