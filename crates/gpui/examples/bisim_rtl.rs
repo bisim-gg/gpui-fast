@@ -834,10 +834,10 @@ impl ChatWindow {
             .when(selected, |this| this.bg(rgb(0x404249)))
             .text_color(if selected { text_color() } else { muted() })
             .child(div().text_color(muted()).child("#"))
-            .child(name)
+            .child(div().min_w_0().truncate().child(name))
     }
 
-    fn message(&self, message: &Message) -> impl IntoElement {
+    fn message(&self, message: &Message, clamp: Option<usize>) -> impl IntoElement {
         let text = StyledText::new(message.text).with_highlights(message.highlights.clone());
         div()
             .flex()
@@ -877,7 +877,12 @@ impl ChatWindow {
                             )
                             .child(div().text_xs().text_color(muted()).child(message.time)),
                     )
-                    .child(div().text_color(text_color()).child(text)),
+                    .child(
+                        div()
+                            .text_color(text_color())
+                            .when_some(clamp, |this, lines| this.line_clamp(lines).text_ellipsis())
+                            .child(text),
+                    ),
             )
     }
 }
@@ -941,6 +946,7 @@ impl Render for ChatWindow {
             .child(self.channel("گفتگو", false))
             .child(self.channel("general", false))
             .child(self.channel("بازی‌ها ۲", false))
+            .child(self.channel("کانالی با نامی بسیار طولانی که کوتاه می‌شود", false))
             .child(
                 div()
                     .relative()
@@ -1074,7 +1080,17 @@ impl Render for ChatWindow {
             .py_2()
             .flex()
             .flex_col()
-            .children(self.messages.iter().map(|message| self.message(message)));
+            .children(self.messages.iter().map(|message| self.message(message, None)))
+            .child(self.message(
+                &Message {
+                    author: "رضا",
+                    time: "۱۰:۴۹",
+                    color: 0xf0b232,
+                    text: "این پیام بلند فقط در دو خط نشان داده می‌شود و باقی آن با سه نقطه کوتاه می‌شود، چون بیش از دو خط جا می‌گیرد و ما نمی‌خواهیم همه‌ی آن دیده شود؛ این جمله فقط برای پر کردن است.",
+                    highlights: Vec::new(),
+                },
+                Some(2),
+            ));
 
         let composer = div()
             .flex_none()

@@ -13,8 +13,8 @@ Where it differs from gpui-fast's rules: porting Zed's pull requests changes
 upstream code in place (`direct_write.rs`, `line.rs`, `line_layout.rs`), and
 there is a little new public API, listed below. `script/check-upstream`
 therefore fails on this branch; the violations it reports are the entries of
-this page. When this page was written it reported 19: the nine files Bisim
-adds (`bisim/` in `gpui` and `gpui_windows`, and the example), and ten
+this page. When this page was written it reported 20: the nine files Bisim
+adds (`bisim/` in `gpui` and `gpui_windows`, and the example), and eleven
 changed files, from the hooks that name `bisim` rather than `fast` to the
 ported pull requests in `direct_write.rs`, `line.rs` and `line_layout.rs`,
 and `div.rs` and `window.rs` going one and two lines over their allowlisted
@@ -66,8 +66,10 @@ page cannot.
   lays out right to left, mirrored the way rtlcss mirrors a stylesheet. Flex
   rows and grid columns run right to left through Taffy's `direction`; the
   left and right sides of padding, margin, inset and border widths swap, as do
-  the corner radii and box shadow offsets; `anchored` elements anchor to the
-  mirrored corner of their target. Direction is inherited like CSS
+  the corner radii and box shadow offsets; an `anchored` element attached to
+  a target or placed at a point anchors to the mirrored corner, and one placed
+  where it is laid out keeps its anchor, since its layout is mirrored
+  already. Direction is inherited like CSS
   `direction`: it rides in the text style, so deferred draws, retained views
   and splices carry it with no change of their own, and changing the window's
   direction redraws the window. `.ltr()` keeps a subtree (media controls, a
@@ -119,6 +121,7 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/fast/layout.rs` | `layout_fingerprint` hashes the direction (`bisim::direction::hash_direction`) | retained layout nodes see a direction change |
 | `crates/gpui/src/window.rs` | `Window::bisim_direction` field (`bisim::direction::WindowDirection`) and its initial value | the window's direction, and whether any element set one (until one does, the direction is read without resolving the text style, so a window that never mirrors pays nothing) |
 | `crates/gpui/src/elements/anchored.rs` | `pub(crate)` on `anchor`, `placement`, `offset` and `Placement`; `request_layout` calls `bisim::direction::mirror_anchored` | anchored corners flip |
+| `crates/gpui/src/elements/text.rs` | `TextLayout::wrapped_text` takes each row's first byte from `bisim::bidi::wrap_boundary_index` | a logically wrapped row's boundary glyph is its leftmost, not its first character |
 | `crates/gpui/src/gpui.rs` | `mod bisim;` and `pub use bisim::direction::LayoutDirection;` | module and public type |
 | `crates/gpui/Cargo.toml` | `unicode-bidi` dependency (already a workspace dependency of `gpui_wgpu`) | UAX #9 |
 | `crates/gpui_windows/src/gpui_windows.rs` | `mod bisim;` (tests against DirectWrite only) | tests |
@@ -163,14 +166,56 @@ New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
 
 - `TextLayout::index_for_position` and `position_for_index` (the `Text`
   element's hit testing, used by `InteractiveText` and text selection) ignore
-  the text alignment, upstream as here; with Persian paragraphs aligned right,
-  hit testing of right-aligned or centered text is off by the alignment
-  offset.
+  the text alignment. Upstream has the same bug, but only for text an app
+  aligned right or centered; here every Persian paragraph aligns right by
+  default, so clicking a link or selecting in a wide Persian `Text` misses by
+  the alignment offset. This is worse than before for Persian and is the
+  first thing to fix for message selection.
+- For a wrapped line with right-to-left text, `WrappedLineLayout`'s
+  `unwrapped_layout` is now its rows laid end to end, each in visual order,
+  and a wrap boundary's glyph is the row's leftmost glyph, not its first
+  character. Through `WrappedLine` (its shadows) and `TextLayout::wrapped_text`
+  this is accounted for. Code that reads the `WrappedLineLayout` directly is
+  not: its own `index_for_position` and `position_for_index` (reached through
+  `TextLayout::line_layout_for_index`), the hand cursor hitboxes of
+  `fast/interactive_text.rs`, and GPUI Kit's textarea, which reads
+  `unwrapped_layout` and `wrap_boundaries` itself. GPUI Kit was checked to
+  still compile against the structs, not to behave.
+- Mirroring reaches elements whose style goes through
+  `Interactivity::compute_style_internal`: `div`, `img`, `svg` and
+  `uniform_list`. Elements that build their own `Style` (`canvas`, `list`,
+  `surface`, `anchored`'s own node, `container_query`, `image_cache`, the
+  `Text` element's node, and GPUI Kit's `positioner`, `plot` and
+  `inline_object`) are laid out left to right and keep their sides: a
+  `canvas().ml_2()` does not mirror.
+- Caret stops are computed from scratch on every caret query (a UAX #9 pass
+  and a sort per `x_for_index` call on a line with right-to-left text); an
+  input that calls them in a loop should be watched.
+- Until an element sets a direction with `.rtl()` or `.ltr()`, the window's
+  direction is read without resolving the text style; a direction pushed
+  with `Window::with_text_style` directly, without an element, is not seen
+  until some element sets one.
+- An in-place `anchored` menu in a block (not flex) container sat 30px lower
+  in a right-to-left window than in a left-to-right one: Taffy's static
+  position for an absolute child of a right-to-left block. Observed, not
+  investigated; the example uses a flex container.
 - Horizontally scrolling containers in a right-to-left subtree overflow to
   the left, where upstream's scroll offsets (never positive) cannot reach.
 - `anchored().position(point)` keeps its window point: only the anchor corner
   flips. `anchored().attach(target, corner)` mirrors fully.
+- An English paragraph in a right-to-left window aligns left, as Bisim's
+  web app shows messages (`dir="auto"` with `unicode-bidi: plaintext` and
+  `text-align: start`). The brief asked for the right edge by default; a
+  label sized to its text (a flex item without `flex_1`) is not affected,
+  but English text in a full-width box is. There is no switch to align a
+  paragraph to the layout's start instead.
 - A code editor that wants a left-to-right base for every line (a Hebrew
   comment at the start of a line) has no switch yet; base direction is always
   the first strong character's.
-- Truncation with an ellipsis has not been looked at for right-to-left text.
+- Truncation and `line_clamp` with an ellipsis were only checked by eye, in
+  the example: a truncated Persian channel name and a Persian message
+  clamped to two lines put the ellipsis on the left. Not tested otherwise.
+- Only Windows (DirectWrite) was built and run. The embedding that gives a
+  Persian paragraph its base direction should work with CoreText and
+  cosmic-text, which implement UAX #9 explicit embeddings, but macOS, Linux
+  and the web were neither compiled nor run.
