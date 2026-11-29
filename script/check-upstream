@@ -112,8 +112,16 @@ def find_allowance(allowances, path):
 
 
 def is_fast(path):
-    """Whether `path` is inside a `src/fast/` directory, where gpui-fast's code lives."""
-    return "/src/fast/" in path
+    """Whether `path` is inside a `src/fast/` directory, where gpui-fast's code lives,
+    or is Bisim's fork's own (see `is_bisim`)."""
+    return "/src/fast/" in path or is_bisim(path)
+
+
+def is_bisim(path):
+    """Whether `path` is Bisim's fork's own: inside a `src/bisim/` directory, held to
+    the rules of `src/fast/`, or one of its examples (`examples/bisim_*.rs`). See
+    docs/bisim.md."""
+    return "/src/bisim/" in path or fnmatch.fnmatchcase(os.path.basename(path), "bisim_*.rs") and "/examples/" in path
 
 
 def is_always_allowed(path):
@@ -218,6 +226,12 @@ def diff_hunk_lines(old_lines, new_lines):
 # or blank lines, which follow from the code around them; lines that differ
 # only by visibility are not in the normalized diff at all.
 NAMES_FAST = re.compile(r"\bfast(\b|_)")
+# Bisim's fork keeps its code in `bisim/` the same way, and its hooks name
+# `bisim` (`crate::bisim::bidi::...`, `_bisim_direction`) as gpui-fast's name
+# `fast`. Such a hunk is a hook too, held to the same size; its lines are
+# counted in their own column rather than against gpui-fast's budgets, which
+# the allow-list sets for gpui-fast's hooks alone.
+NAMES_BISIM = re.compile(r"\bbisim(\b|_)")
 USE = re.compile(r"^\s*(pub(\([\w:]+\))?\s+)?use\s")
 
 
@@ -234,7 +248,8 @@ def use_lines(lines):
 
 
 def unmarked_hunks(path, old, new):
-    """Finds the hunks of a changed upstream Rust file that add lines without naming `fast`.
+    """Finds the hunks of a changed upstream Rust file that add lines without naming `fast`
+    or `bisim`.
 
     Returns `(first line number, added lines)` for each.
     """
@@ -247,8 +262,36 @@ def unmarked_hunks(path, old, new):
     for added, _ in diff_hunk_lines(old_lines, [normalize(line) for line in new_lines]):
         if not added or all(index in imports or not new_lines[index].strip() for index in added):
             continue
-        if not any(NAMES_FAST.search(new_lines[index]) for index in added):
+        if not any(
+            NAMES_FAST.search(new_lines[index]) or NAMES_BISIM.search(new_lines[index])
+            for index in added
+        ):
             found.append((added.start + 1, new_lines[added.start : added.stop]))
+    return found
+
+
+def bisim_hunks(path, old, new):
+    """`(added, removed)` of Bisim's hooks in a changed upstream Rust file, counted apart
+    from gpui-fast's budgets: all of a hunk that names `bisim` and not `fast`, and the lines
+    naming `bisim` of a hunk that names both (Bisim's field next to gpui-fast's)."""
+    if not path.endswith(".rs"):
+        return []
+    old_lines = [normalize(line) for line in old.decode("utf-8", errors="replace").splitlines()]
+    new_lines = new.decode("utf-8", errors="replace").splitlines()
+    found = []
+    for added, removed in diff_hunk_lines(old_lines, [normalize(line) for line in new_lines]):
+        lines = [new_lines[index] for index in added]
+        if not any(NAMES_BISIM.search(line) for line in lines):
+            continue
+        if not any(NAMES_FAST.search(line) for line in lines):
+            found.append((len(added), removed))
+        else:
+            found.append(
+                (
+                    sum(1 for line in lines if NAMES_BISIM.search(line) and not NAMES_FAST.search(line)),
+                    0,
+                )
+            )
     return found
 
 
@@ -275,7 +318,7 @@ def method_hooks(path, old, new):
     return found
 
 
-GLOB_FROM_FAST = re.compile(rb"\buse\s+[\w:]*\bfast(::\w+)*::\*")
+GLOB_FROM_FAST = re.compile(rb"\buse\s+[\w:]*\b(fast|bisim)(::\w+)*::\*")
 # Inside `fast/`, `use` lines are fine but globs of any kind, `use super::*` included, are not.
 ANY_GLOB = re.compile(rb"^\s*(pub(\([\w:]+\))?\s+)?use\s+[^;]*::\*")
 
@@ -286,7 +329,7 @@ def fast_globs(paths):
     for path in paths:
         if not path.endswith(".rs"):
             continue
-        in_fast = "/src/fast/" in path
+        in_fast = "/src/fast/" in path or "/src/bisim/" in path
         with open(os.path.join(ROOT, path), "rb") as file:
             for number, line in enumerate(file, 1):
                 if GLOB_FROM_FAST.search(line) or (in_fast and ANY_GLOB.search(line)):
@@ -296,14 +339,14 @@ def fast_globs(paths):
 
 # A `use` of `fast` outside a `fast/` directory, restricted or not; only a
 # public `pub use` export is allowed there.
-USE_OF_FAST = re.compile(rb"^\s*(pub\s*\([^)]*\)\s*)?use\s+[^;]*\bfast::")
+USE_OF_FAST = re.compile(rb"^\s*(pub\s*\([^)]*\)\s*)?use\s+[^;]*\b(fast|bisim)::")
 
 
 def fast_imports(paths):
     """Finds `use ...fast::...` lines outside `src/fast/`, where fast code is named by its full path."""
     found = []
     for path in paths:
-        if not path.endswith(".rs") or "/src/fast/" in path:
+        if not path.endswith(".rs") or "/src/fast/" in path or "/src/bisim/" in path:
             continue
         with open(os.path.join(ROOT, path), "rb") as file:
             for number, line in enumerate(file, 1):
@@ -354,7 +397,7 @@ def main():
         )
         allowed_anything = is_always_allowed(path) or (allowance and allowance.any_change)
 
-        hunks, added, removed, largest, visibility = "", "", "", "", ""
+        hunks, added, removed, largest, visibility, bisim = "", "", "", "", "", ""
         problems = []
         if path not in theirs:
             problems.append("added")
@@ -375,8 +418,10 @@ def main():
                 raw_hunks = diff_hunks(old, new, normalized=False)
                 visibility = sum(a for a, _ in raw_hunks) - sum(a for a, _ in file_hunks)
                 hunks = len(file_hunks)
-                added = sum(a for a, _ in file_hunks)
-                removed = sum(r for _, r in file_hunks)
+                bisim_hooks = bisim_hunks(path, old, new)
+                bisim = sum(a for a, _ in bisim_hooks)
+                added = sum(a for a, _ in file_hunks) - bisim
+                removed = sum(r for _, r in file_hunks) - sum(r for _, r in bisim_hooks)
                 largest = max((a for a, _ in file_hunks), default=0)
                 if largest > max_hunk:
                     problems.append(f"hunk adds {largest} > {max_hunk}")
@@ -386,7 +431,7 @@ def main():
                     problems.append(f"removes {removed} > {max_removed}")
                 marks = unmarked_hunks(path, old, new)
                 if marks:
-                    problems.append(f"{len(marks)} hunk(s) don't name fast")
+                    problems.append(f"{len(marks)} hunk(s) don't name fast or bisim")
                     if not allowed_anything:
                         unmarked.extend((f"{path}:{number}", lines) for number, lines in marks)
                 calls = method_hooks(path, old, new)
@@ -409,20 +454,24 @@ def main():
                     str(hunks),
                     f"+{added}/-{removed}" if hunks != "" else "",
                     str(visibility),
+                    str(bisim),
                     str(largest),
                     status,
                 )
             )
 
     if rows:
-        headers = ("file", "hunks", "+/-", "pub(crate)", "largest", "status")
+        headers = ("file", "hunks", "+/-", "pub(crate)", "bisim", "largest", "status")
         widths = [max(len(row[i]) for row in [headers, *rows]) for i in range(len(headers))]
         for row in [headers, tuple("-" * width for width in widths), *rows]:
             print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
         print()
 
     for location, lines in unmarked:
-        print(f"FAIL: {location}: hunk doesn't name `fast`; call `crate::fast::<topic>::...` explicitly")
+        print(
+            f"FAIL: {location}: hunk doesn't name `fast` or `bisim`; call `crate::fast::<topic>::...` "
+            "or `crate::bisim::<topic>::...` explicitly"
+        )
         for line in lines:
             print(f"    + {line}")
     if unmarked:

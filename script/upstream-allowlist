@@ -34,3 +34,6 @@ crates/gpui_linux/src/linux/x11/client.rs added=49 # existing overlay input hook
 crates/gpui_apple/src/text_system.rs hunk=13 added=79 removed=43 # CoreText synthetic italic hooks preserve the font matrix for shaping and drawing and map fallback runs to styled ids; load_family no longer skips a font without an 'm' glyph (the system's Arial Hebrew, Geeza Pro and Apple Color Emoji among them): upstream's guard block, which protected callers of em metrics in Zed's editor, is removed whole
 
 crates/gpui_windows/src/platform.rs added=42 # Platform hub: deferred-event dispatch, timer hooks and the idle-wake VSync wait (fast::frame_schedule::next) alongside existing headless, device recovery and frame scheduling hooks; logic remains in fast/.
+
+# Bisim (docs/bisim.md): its hooks name `bisim`, counted apart from the budgets above.
+crates/gpui/src/styled.rs hunk=16 # Bisim: Styled::rtl, ltr and text_direction, three methods with one-line bodies forwarding to bisim::direction and bisim::text_direction, with their doc comments, in one hunk after text_right
