@@ -1,0 +1,34 @@
+[package]
+name = "gpui-fast"
+version = "0.1.19"
+description = "gpui-fast's `gpui`, under the crates.io name and version GPUI Kit's `gpui-fast` feature asks for."
+license = "Apache-2.0"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "gpui"
+path = "lib.rs"
+doctest = false
+
+[features]
+default = ["gpui_fast/default"]
+bench = ["gpui_fast/bench"]
+bench-support = ["gpui_fast/bench-support"]
+inspector = ["gpui_fast/inspector"]
+leak-detection = ["gpui_fast/leak-detection"]
+profiler = ["gpui_fast/profiler"]
+screen-capture = ["gpui_fast/screen-capture"]
+stacker = ["gpui_fast/stacker"]
+test-support = ["gpui_fast/test-support"]
+wayland = ["gpui_fast/wayland"]
+windows-manifest = ["gpui_fast/windows-manifest"]
+# Deliberately not forwarded. GPUI Kit turns it on because, on crates.io, the
+# gpui-pre crate embeds the Windows manifest; patched here, gpui-pre and gpui-fast are
+# the same crate, so forwarding it would switch off the only manifest
+# (DPI awareness, common controls) the exe gets.
+windows-manifest-provided-by-host = []
+x11 = ["gpui_fast/x11"]
+
+[dependencies]
+gpui_fast = { package = "gpui", path = "../../crates/gpui", default-features = false }
