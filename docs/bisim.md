@@ -131,7 +131,14 @@ prints Persian test strings, which the console's code page cannot.
   `list` (whose own style, padding included, is mirrored where it is computed)
   and `anchored`'s own node. An `anchored` element attached to a target or
   placed at a point anchors to the mirrored corner, and one placed where it is
-  laid out keeps its anchor, since its layout is mirrored already. Direction is
+  laid out keeps its anchor, since its layout is mirrored already. Its
+  children are moved into place from its right edge
+  (`bisim::direction::anchored_offset`), where a right-to-left layout put
+  them: upstream measures from the left edge, which is the same place for
+  children in flow but not for one positioned absolutely, so GPUI Kit's
+  dialog and sheet hosts (the size of the window, at
+  `absolute().top_0().left_0()`) landed their own width left of the window,
+  with no backdrop and no click outside to close. Direction is
   inherited like CSS `direction`: it rides in the text style, so deferred
   draws, retained views and splices carry it, and changing the window's
   direction redraws the window. Upstream puts a deferred draw's text style
@@ -209,7 +216,7 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/styled.rs` | `Styled::rtl`, `Styled::ltr`, `Styled::text_direction`, forwarding to `bisim::direction::set` and `bisim::text_direction::set` (allow-listed, one hunk of 15 lines) | public API |
 | `crates/gpui/src/elements/div.rs` | `compute_style_internal` ends with `bisim::direction::mirror_style` | mirrors every element style once, for layout and paint alike |
 | `crates/gpui/src/elements/list.rs` | `bisim::direction::mirror_style` after each of the three places `List` computes its style | the list's padding and node mirror |
-| `crates/gpui/src/elements/anchored.rs` | `pub(crate)` on `anchor`, `placement`, `offset` and `Placement`; `request_layout` calls `bisim::direction::mirror_anchored` and mirrors its own node's style (`bisim::direction::mirrored`) | anchored corners flip |
+| `crates/gpui/src/elements/anchored.rs` | `pub(crate)` on `anchor`, `placement`, `offset` and `Placement`; `request_layout` calls `bisim::direction::mirror_anchored` and mirrors its own node's style (`bisim::direction::mirrored`); `prepaint` passes the children's offset through `bisim::direction::anchored_offset` | anchored corners flip; children placed from the right edge |
 | `crates/gpui/src/elements/text.rs` | `TextLayout::wrapped_text` takes each row's first byte from `bisim::bidi::wrap_boundary_index`; `index_for_position` and `position_for_index` go through `bisim::text_hit::unaligned` and `position` | logical rows; alignment in hit testing |
 | `crates/gpui/src/taffy.rs` | the Taffy style's `direction` from `bisim::direction::taffy_direction` | flex rows and grid columns run right to left |
 | `crates/gpui/src/fast/layout.rs` | `layout_fingerprint` hashes the direction (`bisim::direction::hash_direction`) | retained layout nodes see a direction change |
@@ -378,7 +385,9 @@ Not opened: tooltips, `Select`, date pickers, sheets and notifications.
   around a nested view built again on its own, as both are prepainted and
   painted (`tests/deferred.rs`), the wheel over a mirrored `list`, and
   isolates and tabs put in UAX #9's order, and the base of a copied forced
-  line (`tests/reorder.rs`). Most of the caret and split tests are #57239's and
+  line (`tests/reorder.rs`), and an `anchored` host the size of the window
+  covering it and a menu at a point growing toward the start side
+  (`tests/anchored.rs`). Most of the caret and split tests are #57239's and
   #57240's, adapted. Note that `cargo test -p gpui --lib` without
   `--features test-support` does not compile on gpui-fast itself
   (`scene.rs` tests use `HitboxId::placeholder`, which is behind that
