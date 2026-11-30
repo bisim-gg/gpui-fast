@@ -19,8 +19,9 @@ use windows::Win32::{
     Foundation::HMODULE,
     Graphics::{
         Direct3D::{
-            D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
-            D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+            D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN,
+            D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
+            D3D_FEATURE_LEVEL_11_1,
         },
         Direct3D11::{
             D3D11_BIND_RENDER_TARGET, D3D11_CLEAR_DEPTH, D3D11_CPU_ACCESS_READ,
@@ -32,7 +33,10 @@ use windows::Win32::{
             ID3D11Device, ID3D11DeviceContext, ID3D11Query, ID3D11RenderTargetView,
             ID3D11Texture2D,
         },
-        Dxgi::Common::DXGI_SAMPLE_DESC,
+        Dxgi::{
+            CreateDXGIFactory1, DXGI_ADAPTER_FLAG, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter,
+            IDXGIFactory1, Common::DXGI_SAMPLE_DESC,
+        },
     },
 };
 use windows_core::Interface;
@@ -64,7 +68,17 @@ impl Harness {
     }
 
     fn on(driver: D3D_DRIVER_TYPE) -> Option<Harness> {
-        let (device, context) = create_device(driver)?;
+        let (device, context) = create_device(None, driver)?;
+        Harness::with(device, context)
+    }
+
+    /// A harness on one adapter of the machine.
+    fn on_adapter(adapter: &IDXGIAdapter) -> Option<Harness> {
+        let (device, context) = create_device(Some(adapter), D3D_DRIVER_TYPE_UNKNOWN)?;
+        Harness::with(device, context)
+    }
+
+    fn with(device: ID3D11Device, context: ID3D11DeviceContext) -> Option<Harness> {
         let pipelines = DirectXRenderPipelines::new(&device).ok()?;
         let globals = DirectXGlobalElements::new(&device).ok()?;
         set_rasterizer_state(&device, &context).ok()?;
@@ -175,12 +189,15 @@ impl Harness {
     }
 }
 
-fn create_device(driver: D3D_DRIVER_TYPE) -> Option<(ID3D11Device, ID3D11DeviceContext)> {
+fn create_device(
+    adapter: Option<&IDXGIAdapter>,
+    driver: D3D_DRIVER_TYPE,
+) -> Option<(ID3D11Device, ID3D11DeviceContext)> {
     let mut device = None;
     let mut context = None;
     unsafe {
         D3D11CreateDevice(
-            None,
+            adapter,
             driver,
             HMODULE::default(),
             D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -996,8 +1013,9 @@ fn partial_redraw_with_glass_equals_whole_drawing() {
 
 /// What glass costs a frame: a 1440 by 900 frame of content under a header
 /// and a message box of glass, drawn with and without them. GPU time is
-/// measured with timestamp queries on the hardware device, and wall time
-/// on WARP (where the CPU draws). Run with
+/// measured with timestamp queries on the hardware device and on each
+/// hardware adapter of the machine (a laptop's integrated GPU among them),
+/// and wall time on WARP (where the CPU draws). Run with
 /// `cargo test -p gpui_windows --lib glass_cost -- --ignored --nocapture`.
 #[test]
 #[ignore]
@@ -1034,12 +1052,24 @@ fn glass_cost() {
             }),
         ),
         ("regular", Some(Glass::regular())),
+        (
+            "regular, ceiling 0.4",
+            Some(Glass {
+                max_lightness: 0.4,
+                ..Glass::regular()
+            }),
+        ),
     ];
-    for (name, driver) in [
-        ("hardware", D3D_DRIVER_TYPE_HARDWARE),
-        ("WARP", D3D_DRIVER_TYPE_WARP),
-    ] {
-        let Some(mut harness) = Harness::on(driver) else {
+    let mut harnesses: Vec<(String, Option<Harness>)> = vec![
+        ("hardware".into(), Harness::on(D3D_DRIVER_TYPE_HARDWARE)),
+        ("WARP".into(), Harness::on(D3D_DRIVER_TYPE_WARP)),
+    ];
+    harnesses.extend(hardware_adapters().into_iter().map(|(name, adapter)| {
+        let harness = Harness::on_adapter(&adapter);
+        (name, harness)
+    }));
+    for (name, harness) in harnesses {
+        let Some(mut harness) = harness else {
             eprintln!("{name}: no device");
             continue;
         };
@@ -1049,6 +1079,31 @@ fn glass_cost() {
             eprintln!("{name}: {case}: {gpu:.3} ms GPU, {wall:.3} ms wall a frame (1440x900)");
         }
     }
+}
+
+/// The machine's hardware adapters, by their names.
+fn hardware_adapters() -> Vec<(String, IDXGIAdapter)> {
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+        return Vec::new();
+    };
+    let mut adapters = Vec::new();
+    for index in 0.. {
+        let Ok(adapter) = (unsafe { factory.EnumAdapters1(index) }) else {
+            break;
+        };
+        let Ok(desc) = (unsafe { adapter.GetDesc1() }) else {
+            continue;
+        };
+        if DXGI_ADAPTER_FLAG(desc.Flags as i32).contains(DXGI_ADAPTER_FLAG_SOFTWARE) {
+            continue;
+        }
+        let length = desc.Description.iter().position(|&c| c == 0).unwrap_or(128);
+        let name = String::from_utf16_lossy(&desc.Description[..length]);
+        if let Ok(adapter) = adapter.cast::<IDXGIAdapter>() {
+            adapters.push((name, adapter));
+        }
+    }
+    adapters
 }
 
 impl Harness {

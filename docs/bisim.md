@@ -565,7 +565,11 @@ Intel UHD 770), a 140 Hz display, Windows 10 19045.
   width glass header and a glass message box (`Glass::regular`), drawn
   whole. GPU time (timestamp queries): about 0.07 to 0.1 ms a frame with
   glass, against 0.015 to 0.04 ms with tints alone. On WARP (the CPU
-  rasterizing, all 24 threads): about 4.5 ms against 0.6 ms.
+  rasterizing, all 24 threads): about 4.5 ms against 0.6 ms. On the
+  machine's integrated Intel UHD Graphics 770 (the benchmark also runs on
+  every hardware adapter): 0.5 to 0.85 ms with glass against about 0.47 ms
+  with tints alone, the timings noisier there. The lightness ceiling costs
+  nothing measurable.
 - `bisim_glass` scrolling by itself at 1200 px/s (`BISIM_GLASS_AUTOSCROLL`,
   its window 980 by 760): every frame at the display's 7.14 ms with glass
   and without, p99 about 10 ms in both, with the pointer over the header
