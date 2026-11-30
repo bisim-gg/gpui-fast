@@ -1,4 +1,4 @@
-# Bisim's changes: right-to-left text, layout and fonts, and glass
+# Bisim's changes: right-to-left text, layout and fonts, run sizes, and glass
 
 Bisim (بی‌سیم) is a chat app whose first language is Persian. Its fork of
 gpui-fast adds what GPUI lacks for that: bidirectional text (Unicode UAX #9)
@@ -6,7 +6,8 @@ and right-to-left layout. This page lists every file of gpui-fast that the
 fork changes and why, so that merging gpui-fast (and through it Zed) knows
 where the conflicts will be. It also adds a glass material, an element's
 background showing what is painted behind it blurred, as iOS draws its
-controls ("Liquid Glass"); see [Glass](#glass). It follows gpui-fast's own rule for `fast/`
+controls ("Liquid Glass"); see [Glass](#glass); and a text run in a size of
+its own, smaller inline code inside a line; see [Run sizes](#run-sizes). It follows gpui-fast's own rule for `fast/`
 (`docs/upstream-sync.md`): Bisim's code lives in `crates/<crate>/src/bisim/`,
 one file per topic, and files we share with upstream only call into it,
 naming it by its full path (`crate::bisim::bidi::...`).
@@ -81,7 +82,9 @@ prints Persian test strings, which the console's code page cannot.
   every character boundary, computed from the glyphs and the text, back
   `ShapedLine::{index_for_x, closest_index_for_x, x_for_index}`, the new
   `ShapedLine::x_ranges_for_range` (one x range per visual run, to paint a
-  selection) and `WrappedLine::{index_for_position, closest_index_for_position,
+  selection; between two x positions where runs meet it takes the
+  boundaries one character apart, as hit testing does, so selecting a Latin
+  word in a Persian line no longer takes in the spaces on either side) and `WrappedLine::{index_for_position, closest_index_for_position,
   position_for_index, x_ranges_for_range}`. They shadow the `LineLayout` and
   `WrappedLineLayout` methods of the same names, which a `ShapedLine` or
   `WrappedLine` reaches through `Deref`, so upstream's call sites get them
@@ -203,6 +206,10 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
 - `Style::direction: LayoutDirection` (the direction an element lays its
   children out in, resolved from the text style when its style is computed),
   and `StyleRefinement::direction`.
+- `Font::size_adjust(scale)`: the font drawn at `scale` times the size of the
+  text it is in, for a run in a size of its own ([Run sizes](#run-sizes)).
+  Hidden from the docs, for platform crates: `gpui::bisim_sized_face` and
+  `PlatformTextSystem::bisim_sizes_runs` (a method with a default body).
 - `ShapedLine::x_ranges_for_range`, `ShapedLine::paragraph_direction`,
   `WrappedLine::x_ranges_for_range`, `WrappedLine::paragraph_direction` (the
   base a line was shaped with, forced or its own), and the bidi-aware shadows
@@ -237,6 +244,11 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/window.rs` | `Window::bisim_direction` field (`bisim::direction::WindowDirection`) and its initial value; `with_text_style` shapes under the refinement's `text_direction` while it is pushed; a deferred draw's prepaint shapes under its stack's (`ShapingDirection::follow`), and its paint puts its stack back (`bisim::direction::enter_deferred_paint`, emptied after by `leave_deferred_paint`) | the window's direction, and whether any element set one (until one does, the direction is read without resolving the text style, so a window that never mirrors pays nothing); forced direction for elements that shape themselves; direction inside popovers and menus |
 | `crates/gpui/src/fast/splice.rs` | `Inherited` holds a `ShapingDirection` set in `enter_gap` from the gap's stack and dropped in `leave_gap` | a nested view built again on its own shapes with the direction around it |
 | `crates/gpui/src/gpui.rs` | `mod bisim;` and `pub use` of `LayoutDirection` and `TextDirection` | module and public types |
+| `crates/gpui/src/text_system.rs`, run sizes | `TextSystem::new` keeps the platform's text system behind `bisim::run_size::SizedFonts::wrap` | every call with a sized font id answers for its face scaled |
+| `crates/gpui/src/platform.rs` | `PlatformTextSystem::bisim_sizes_runs`, `false` by default, `#[doc(hidden)]` | a platform says it lays a run out in its own size |
+| `crates/gpui/src/fast/text.rs`, run sizes | `measure_inputs` passes the line height through `bisim::run_size::line_height` | a run sized up grows a relative line height |
+| `crates/gpui/src/gpui.rs`, run sizes | `#[doc(hidden)] pub use` of `bisim::run_size::sized_face` as `bisim_sized_face` | for platform crates |
+| `crates/gpui_windows/src/direct_write.rs`, run sizes | `layout_line_without_separators` takes each run's face from `bisim::run_size::face`, its size from `bisim::run_size::size`, sizes the first run once the line's metrics are read (`size_first_run`) and raises them for a larger run (`grown_metrics`); `bisim_sizes_runs` is `true` | DirectWrite lays a run out in its own size |
 | `crates/gpui/Cargo.toml` | `unicode-bidi` dependency (already a workspace dependency of `gpui_wgpu`) | UAX #9 |
 | `crates/gpui_windows/src/direct_write.rs`, `select_and_cache_font` | one line after the font is found: `bisim::app_fonts::with_app_fallbacks` | the app's fonts as fallbacks |
 | `crates/gpui_windows/src/gpui_windows.rs` | `mod bisim;` | the app's fonts as fallbacks; tests against DirectWrite |
@@ -250,12 +262,13 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
 
 New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
-`direction.rs`, `glass.rs`, `line_notes.rs`, `reorder.rs`, `text_direction.rs`,
-`text_hit.rs`, `tests/`),
+`direction.rs`, `glass.rs`, `line_notes.rs`, `reorder.rs`, `run_size.rs`,
+`text_direction.rs`, `text_hit.rs`, `tests/`),
 `crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `glass/mod.rs`,
-`glass/glass.hlsl`, `glass/tests.rs`),
-`crates/gpui/examples/bisim_rtl.rs`, `crates/gpui/examples/bisim_glass.rs`
-and this page. No crate was added for glass.
+`glass/glass.hlsl`, `glass/tests.rs`, `run_size.rs`),
+`crates/gpui/examples/bisim_rtl.rs`, `crates/gpui/examples/bisim_glass.rs`,
+`crates/gpui/examples/bisim_run_size.rs` and this page. No crate was added
+for glass or run sizes.
 
 ## When merging gpui-fast or Zed
 
@@ -289,6 +302,15 @@ and this page. No crate was added for glass.
   (`bisim::glass::opaque_quads` stops the pre-pass at the first glass). A new
   batch kind needs nothing, nor does a new render target: glass reads
   whichever target is bound.
+- `platform.rs`, `PlatformTextSystem`: `bisim::run_size::SizedFonts` stands
+  between the text system and the platform and forwards every method. A
+  method upstream adds must be forwarded there too, one with a default body
+  included, or that call is answered by the default instead of the platform
+  (a required method fails to compile, a default one does not).
+- `direct_write.rs`, `layout_line_without_separators`: the run size hooks
+  sit where it looks a run's font up and sets its size. If upstream reads the
+  line's metrics elsewhere, keep the first run's size set after them, so a
+  small first run does not shrink the line.
 - If upstream ever adds a backdrop filter of its own (Zed's closed drafts
   #63773 to #63780 tried, as offscreen effect layers), compare it with
   `bisim::glass` before keeping both.
@@ -606,6 +628,99 @@ app may also turn glass off on a software adapter
 - The light's direction is fixed: from the top and the start side, 30
   degrees from straight up.
 
+## Run sizes
+
+A text run can be drawn in a size of its own inside a line, as the web draws
+a span with `font-size: 0.85em`: Bisim's messages show inline code at 0.85 of
+the text and the "(edited)" mark at 0.67, inside wrapped paragraphs that mix
+Persian and Latin. GPUI lays a line out at one size, so this is new.
+
+```rust
+use gpui::{TextRun, font};
+
+let code = TextRun {
+    len: "cargo run".len(),
+    font: font("Consolas").size_adjust(0.85), // 0.85 of the text's size
+    color,
+    background_color: Some(code_background),
+    underline: None,
+    strikethrough: None,
+};
+let edited = TextRun {
+    font: font("Inter").size_adjust(0.67),
+    ..
+};
+StyledText::new(text).with_runs(vec![before, code, after, edited]);
+```
+
+`Font::size_adjust(scale)` is the whole API. Weight, style, features and
+fallbacks stay on the font; a scale of 1 gives the font back unchanged, and
+sizing a sized font multiplies the scales. It works wherever a `TextRun` or
+a font goes: `StyledText`, `InteractiveText`, `shape_line`, `shape_text`,
+`TextStyle::font_family`, `with_font_family_overrides`.
+
+What it does:
+
+- The run's glyphs are laid out and drawn at `scale` times the size of the
+  line, and so are the glyphs of any fallback font its text is drawn in
+  (Persian inside a sized Latin run comes from Vazirmatn or Segoe UI, at
+  the run's size).
+- They sit on the line's baseline. The line keeps the ascent and descent of
+  its text at its own size, so a smaller run, even the first, does not move
+  the baseline or change the line. A larger run raises them, and a text
+  element with a relative line height (`relative(1.375)`) grows it to the
+  largest run's, as CSS takes a unitless `line-height` for each inline box.
+  An absolute line height stays, as in CSS.
+- Wrapping, caret stops, hit testing, `x_ranges_for_range` (selections) and
+  decorations follow the glyphs where they are laid out, in either
+  direction: they are computed from glyph positions, which DirectWrite gives
+  for the run's size.
+
+### How it works
+
+Nothing on a run can carry a size: GPUI Kit and apps build `TextRun`, `Font`,
+`LineLayout`, `ShapedRun` and `ShapedGlyph` with exhaustive struct literals,
+so a field on any of them would break them. The size therefore travels in
+the font's identity (`bisim::run_size`):
+
+- `size_adjust` gives the font a family that stands for its family at the
+  scale (`"Consolas ×0.85"`, kept in a registry), so a sized font is a font of
+  its own to every cache keyed by fonts or font runs.
+- That family resolves to a *sized* font id, which stands for a face at a
+  scale (ids from 2^30, below 2^32, as `fast::glyphs` packs a font id into
+  half a `u64`).
+- `TextSystem::new` puts `SizedFonts` between the text system and the
+  platform. It answers for a sized id as for its face scaled: metrics,
+  advances, bounds, and glyphs rasterized at the scaled size. So
+  `paint_glyph(run.font_id, layout.font_size)` draws a glyph at its own size
+  with no hook in painting, and the platform never sees a sized id outside
+  `layout_line`.
+- A platform that can size a range of a line (`bisim_sizes_runs`) gets the
+  sized ids in `layout_line` and resolves them itself
+  (`gpui::bisim_sized_face`). DirectWrite does: one `IDWriteTextLayout`
+  sizes each range, and the line's metrics are read with the first run at
+  the line's size, before the ranges are sized (upstream reads them from the
+  first run's format). The runs it returns are given, glyph by glyph, the
+  sized id of their face at the scale of the run their text is in, so a
+  fallback face in a sized run is drawn at its size too.
+- Any other platform gets the faces alone and lays the line out at one
+  size, as upstream: on macOS, Linux and the web a sized run takes the size
+  of the text around it.
+
+### Known gaps of run sizes
+
+- Only Windows (DirectWrite) lays a run out in its own size. CoreText and
+  cosmic-text could (both size ranges of a line), but neither was written.
+- A text element's rows are all one height: a run sized up grows every row
+  of its paragraph, where CSS grows only the row it is on.
+- GPUI Kit's textarea measures its own rows, so a sized run there would not
+  grow them; Bisim's message box has no sized runs.
+- A sized family whose family is not installed falls back to the fallback
+  stack at the line's size.
+- A decoration (underline, strikethrough, background) keeps the line's
+  position and height, not the run's own: a background covers the whole line
+  height, as GPUI paints it for every run.
+
 ## Tests
 
 - `cargo test -p gpui --features test-support --lib bisim`: caret stops,
@@ -652,6 +767,25 @@ app may also turn glass off on a software adapter
   dark and light (its only gradients are the glass's own rim and sheen). Its
   header switches the theme, opens the dialog and turns glass off; `BISIM_GLASS_THEME`, `BISIM_GLASS_SCENE`, `BISIM_GLASS_OFF`,
   `BISIM_GLASS_SCROLL` and `BISIM_GLASS_AUTOSCROLL` set where it starts.
+- Run sizes: `cargo test -p gpui --features test-support --lib run_size`
+  (the family a sized font names, sized ids, the platform answering for a
+  sized id as its face scaled, a platform that sizes runs getting sized ids
+  and its runs marked, fallback faces included, any other platform laying
+  the line out in one size, and a text element's line height grown by a
+  larger run and kept by a smaller one) and `cargo test -p gpui_windows --lib
+  bisim::run_size`, on DirectWrite itself: a run at 0.85 laid out 0.85 as
+  wide and drawn at its size, a small first or last run keeping the line's
+  ascent and descent and a larger one raising them, Persian in a sized
+  Consolas run falling back to another face at the run's size, a small Latin
+  run in a Persian paragraph (its place, width, caret stops, clicks and
+  selection), a paragraph with sized runs wrapped at a width (rows within
+  it, every caret position mapping back), and a sized font's metrics.
+- `cargo run --release --example bisim_run_size -p gpui`: messages as Bisim
+  draws them, each before (every run at the text's size) and with inline
+  code at 0.85 and the edited mark at 0.67, a wrapped one with every caret
+  stop drawn, and a run sized up; a click puts a caret and names its byte.
+  It takes the app's Inter and Vazirmatn from `BISIM_FONTS_DIR` or
+  `../desktop-native/crates/app/assets/fonts`.
 - `cargo run --release --example bisim_rtl -p gpui`: a right-to-left chat
   window. `BISIM_RTL_DIRECTION=ltr` starts it left to right, and
   `BISIM_RTL_TOGGLE_AFTER_MS=<ms>` switches it once at run time. Clicking a
