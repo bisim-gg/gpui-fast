@@ -38,7 +38,8 @@ cbuffer GlassParams: register(b4) {
     // Composite: the viewport's width, height, and its top left in the target.
     float4 glass_viewport;
     // Composite: 1 to magnify with a cubic B-spline, else bilinear; 1 to
-    // bend red and blue apart. Software adapters (WARP) get neither.
+    // bend red and blue apart (software adapters, WARP, get neither); the
+    // brightness, applied to the sRGB colour as CSS brightness() is.
     float4 glass_quality;
 };
 
@@ -173,7 +174,7 @@ float3 glass_saturate(float3 color, float saturation) {
     }
     float low = 1.0;
     float high = saturation;
-    [unroll] for (uint i = 0; i < 6; ++i) {
+    [loop] for (uint i = 0; i < 6; ++i) {
         float middle = 0.5 * (low + high);
         if (glass_in_gamut(glass_oklab_to_linear(float3(lab.x, lab.yz * middle)))) {
             low = middle;
@@ -264,7 +265,7 @@ GlassFragmentOutput glass_composite_fragment(GlassFragmentInput input) {
 
     float alpha = backdrop.a;
     float3 color = alpha > 0.0 ? backdrop.rgb / alpha : float3(0.0, 0.0, 0.0);
-    color = glass_linear_to_srgb(color);
+    color = glass_linear_to_srgb(color) * glass_quality.z;
 
     // The rim: a pixel of light along the edge, brightest where the edge
     // faces the light and a little where it faces away (light through the

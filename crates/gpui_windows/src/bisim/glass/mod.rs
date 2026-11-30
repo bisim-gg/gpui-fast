@@ -92,7 +92,6 @@ const POOL_LIMIT: usize = 6;
 const LIGHT: [f32; 2] = [-0.5, -0.866_025_4];
 
 /// A window's glass, kept in its `FrameState`.
-#[derive(Default)]
 pub(crate) struct GlassFrame {
     device: Option<ID3D11Device>,
     objects: Option<Objects>,
@@ -115,6 +114,34 @@ pub(crate) struct GlassFrame {
     /// Whether the scene being drawn holds glass: its quad pass then draws
     /// the opaque rectangles the opaque pre-pass leaves to it.
     draws_opaque: bool,
+}
+
+impl Default for GlassFrame {
+    /// A renderer's glass: nothing made yet, but the shaders start compiling
+    /// on a thread of their own (once per process), which takes about a
+    /// tenth of a second, so the first frame with glass does not wait for it.
+    fn default() -> Self {
+        static PREWARM: std::sync::Once = std::sync::Once::new();
+        PREWARM.call_once(|| {
+            let _ = std::thread::Builder::new()
+                .name("glass shaders".into())
+                .spawn(|| {
+                    let _ = bytecode();
+                });
+        });
+        GlassFrame {
+            device: None,
+            objects: None,
+            unavailable: false,
+            software: false,
+            copy: None,
+            levels: Vec::new(),
+            across: None,
+            pool: Vec::new(),
+            pending: Vec::new(),
+            draws_opaque: false,
+        }
+    }
 }
 
 struct Objects {
@@ -765,7 +792,7 @@ impl GlassFrame {
             quality: [
                 (!self.software && captured.shrink >= 4) as u32 as f32,
                 !self.software as u32 as f32,
-                0.0,
+                glass.brightness,
                 0.0,
             ],
             ..Params::default()
@@ -1128,12 +1155,28 @@ struct Bytecode {
     composite: Vec<u8>,
 }
 
-/// The renderer's generated shader source with glass's appended: the
-/// composite evaluates rounded clip groups as every other fragment does.
+/// Glass's shader source: `glass.hlsl` after the rounded clip coverage the
+/// renderer's own fragments evaluate, taken from the head of the source
+/// `fast::rounded_clip_shader_build` generates (the whole of it when its
+/// shape changed), so that the composite is clipped as they are. The
+/// generated source is long, and compiling glass's five entry points from
+/// all of it took about 150 ms on the first frame with glass.
 fn source() -> String {
+    let generated = include_str!(concat!(env!("OUT_DIR"), "/rounded_clip_shaders.hlsl"));
+    let prelude = generated
+        .find("float4 fast_clip_color(")
+        .and_then(|start| {
+            let end = generated[start..].find(
+                "
+}
+",
+            )?;
+            Some(&generated[..start + end + 3])
+        })
+        .unwrap_or(generated);
     format!(
-        "{}\n{}",
-        include_str!(concat!(env!("OUT_DIR"), "/rounded_clip_shaders.hlsl")),
+        "{prelude}
+{}",
         include_str!("glass.hlsl")
     )
 }

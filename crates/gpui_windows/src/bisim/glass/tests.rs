@@ -143,7 +143,7 @@ impl Harness {
                 &[clear.r, clear.g, clear.b, clear.a],
             );
             if let Some(depth) = depth {
-                context.ClearDepthStencilView(depth, D3D11_CLEAR_DEPTH.0 as u32, 0.0, 0);
+                context.ClearDepthStencilView(depth, D3D11_CLEAR_DEPTH.0, 0.0, 0);
             }
             context.OMSetRenderTargets(Some(slice::from_ref(view)), depth);
             context.RSSetViewports(Some(&[D3D11_VIEWPORT {
@@ -308,6 +308,7 @@ fn plain(blur: f32) -> Glass {
     Glass {
         blur: px(blur),
         saturation: 1.,
+        brightness: 1.,
         refraction: 0.,
         refraction_width: px(0.),
         rim: 0.,
@@ -1104,4 +1105,23 @@ impl Harness {
         };
         (gpu, wall)
     }
+}
+
+#[test]
+#[ignore]
+fn glass_compile_time() {
+    let source = super::source();
+    let start = std::time::Instant::now();
+    super::compile(&source, "glass_composite_fragment", "ps_4_1").unwrap();
+    eprintln!(
+        "composite: {:?} ({} bytes of source)",
+        start.elapsed(),
+        source.len()
+    );
+    let start = std::time::Instant::now();
+    super::compile(&source, "glass_blur_fragment", "ps_4_1").unwrap();
+    eprintln!("blur: {:?}", start.elapsed());
+    let start = std::time::Instant::now();
+    super::compile(&source, "glass_pass_vertex", "vs_4_1").unwrap();
+    eprintln!("pass vertex: {:?}", start.elapsed());
 }
