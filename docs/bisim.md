@@ -266,9 +266,9 @@ window were not seen: the wheel could not be driven from a script here.
   stops and wrapping with a forced base), caret stops kept per line, and hit
   testing (a click on a Persian link in a wide and in a wrapped
   right-aligned paragraph; a click and the hand on a link in right-aligned
-  text in a window), and the direction set around a `deferred` element and
+  text in a window), the direction set around a `deferred` element and
   around a nested view built again on its own, as both are prepainted and
-  painted (`tests/deferred.rs`). Most of the caret and split tests are #57239's and
+  painted (`tests/deferred.rs`), and the wheel over a mirrored `list`. Most of the caret and split tests are #57239's and
   #57240's, adapted. Note that `cargo test -p gpui --lib` without
   `--features test-support` does not compile on gpui-fast itself
   (`scene.rs` tests use `HitboxId::placeholder`, which is behind that

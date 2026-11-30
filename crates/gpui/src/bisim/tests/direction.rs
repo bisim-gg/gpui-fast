@@ -282,3 +282,48 @@ fn lists_mirror_their_padding_in_a_right_to_left_window() {
         "the list's and the uniform list's rows"
     );
 }
+
+struct ScrolledList(crate::ListState);
+
+impl Render for ScrolledList {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        crate::list(self.0.clone(), |_, _, _| {
+            div().h(px(10.)).w_full().into_any_element()
+        })
+        .pl(px(20.))
+        .w_full()
+        .h_full()
+    }
+}
+
+/// The wheel scrolls a list laid out right to left as it does one laid out
+/// left to right, over its rows and over its mirrored padding.
+#[test]
+fn a_mirrored_list_scrolls_with_the_wheel() {
+    use crate::{ListAlignment, ListOffset, ScrollDelta, ScrollEvent};
+    for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
+        // On a row, and in the 20px of padding, which is on the right of a
+        // right-to-left list.
+        for x in [50., 95.] {
+            let mut cx = TestAppContext::single();
+            let cx = cx.add_empty_window();
+            cx.update(|window, _| window.set_layout_direction(direction));
+            let state = crate::ListState::new(20, ListAlignment::Top, px(500.));
+            state.scroll_to(ListOffset::default());
+            let view = cx.update(|_, cx| cx.new(|_| ScrolledList(state.clone())));
+            cx.draw(point(px(0.), px(0.)), crate::size(px(100.), px(50.)), |_, _| {
+                view.clone().into_any_element()
+            });
+            cx.simulate_event(ScrollEvent {
+                position: point(px(x), px(25.)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-30.))),
+                ..Default::default()
+            });
+            assert_eq!(
+                state.logical_scroll_top().item_ix,
+                3,
+                "{direction:?}, wheel at x {x}"
+            );
+        }
+    }
+}
