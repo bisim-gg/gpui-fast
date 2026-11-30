@@ -779,7 +779,8 @@ the font's identity (`bisim::run_size`):
   Consolas run falling back to another face at the run's size, a small Latin
   run in a Persian paragraph (its place, width, caret stops, clicks and
   selection), a paragraph with sized runs wrapped at a width (rows within
-  it, every caret position mapping back), and a sized font's metrics.
+  it but for a space hanging at a row's end, every caret position mapping
+  back), and a sized font's metrics.
 - `cargo run --release --example bisim_run_size -p gpui`: messages as Bisim
   draws them, each before (every run at the text's size) and with inline
   code at 0.85 and the edited mark at 0.67, a wrapped one with every caret
