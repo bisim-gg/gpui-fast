@@ -7,6 +7,7 @@
 
 pub(crate) mod app_fonts;
 pub(crate) mod glass;
+pub(crate) mod run_size;
 
 #[cfg(test)]
 mod tests {

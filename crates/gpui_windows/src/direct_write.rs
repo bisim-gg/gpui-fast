@@ -196,6 +196,10 @@ impl PlatformTextSystem for DirectWriteTextSystem {
             TextRenderingMode::Grayscale
         }
     }
+
+    fn bisim_sizes_runs(&self) -> bool {
+        true
+    }
 }
 
 impl DirectWriteState {
@@ -502,7 +506,7 @@ impl DirectWriteState {
             let mut utf16_offset = 0u32;
             let text_layout = {
                 let first_run = &font_runs[0];
-                let font_info = &self.fonts[first_run.font_id.0];
+                let font_info = &self.fonts[crate::bisim::run_size::face(first_run.font_id).0];
                 let collection = &font_info.font_collection;
                 let format: IDWriteTextFormat1 = components
                     .factory
@@ -548,9 +552,15 @@ impl DirectWriteState {
                     px(first_metrics[0].height - first_metrics[0].baseline),
                 )
             };
+            crate::bisim::run_size::size_first_run(
+                &text_layout,
+                &font_runs[0],
+                font_size,
+                utf16_offset,
+            )?;
             let mut break_ligatures = true;
             for run in &font_runs[1..] {
-                let font_info = &self.fonts[run.font_id.0];
+                let font_info = &self.fonts[crate::bisim::run_size::face(run.font_id).0];
                 let current_text = &text[utf8_offset..(utf8_offset + run.len)];
                 utf8_offset += run.len;
                 let current_text_utf16_length = current_text.encode_utf16().count() as u32;
@@ -563,6 +573,7 @@ impl DirectWriteState {
                 utf16_offset += current_text_utf16_length;
                 text_layout.SetFontCollection(collection, text_range)?;
                 text_layout.SetFontFamilyName(&font_info.font_family_h, text_range)?;
+                let font_size = crate::bisim::run_size::size(run.font_id, font_size);
                 let font_size = if break_ligatures {
                     font_size.as_f32().next_up()
                 } else {
@@ -575,6 +586,8 @@ impl DirectWriteState {
 
                 break_ligatures = !break_ligatures;
             }
+            let (ascent, descent) =
+                crate::bisim::run_size::grown_metrics(&text_layout, font_runs, ascent, descent)?;
 
             let mut runs = Vec::new();
             let mut renderer_context = RendererContext {
