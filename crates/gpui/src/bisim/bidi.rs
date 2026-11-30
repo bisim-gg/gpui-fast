@@ -86,7 +86,7 @@ pub(crate) fn paragraph_direction(text: &str) -> Option<LayoutDirection> {
 
 /// The base direction a paragraph of `text` is shaped with when nothing
 /// forces one: right to left when its first strong character is.
-fn automatic_base(text: &str) -> LayoutDirection {
+pub(crate) fn automatic_base(text: &str) -> LayoutDirection {
     if has_bidi(text) && paragraph_direction(text) == Some(LayoutDirection::Rtl) {
         LayoutDirection::Rtl
     } else {
@@ -139,26 +139,33 @@ pub(crate) fn shape_line(
         (LayoutDirection::Ltr, LayoutDirection::Rtl) => Some((LRE, LRM)),
         (LayoutDirection::Ltr, LayoutDirection::Ltr) => None,
     };
-    let (Some((open, mark)), false) = (embedding, runs.is_empty()) else {
-        let mut layout = crate::fast::text::shape_line(cache, text, font_size, runs);
-        if has_bidi(text) {
-            in_visual_order(&mut layout);
+    // The platform's shaper may not implement isolates: they go to it as
+    // embeddings of the same length (`bisim::reorder`).
+    let isolated = crate::bisim::reorder::isolates_as_embeddings(text);
+    let shaped_text = isolated.as_deref().unwrap_or(text);
+    let mut layout = match (embedding, runs.is_empty()) {
+        (Some((open, mark)), false) => {
+            let mut embedded = String::with_capacity(text.len() + 9);
+            embedded.push(open);
+            embedded.push_str(shaped_text);
+            embedded.push(mark);
+            embedded.push(PDF);
+            let mut embedded_runs = SmallVec::<[FontRun; 4]>::from(runs);
+            embedded_runs[0].len += open.len_utf8();
+            if let Some(last) = embedded_runs.last_mut() {
+                last.len += mark.len_utf8() + PDF.len_utf8();
+            }
+            let layout = crate::fast::text::shape_line(cache, &embedded, font_size, &embedded_runs);
+            unembed(layout, open.len_utf8(), text.len())
         }
-        return layout;
+        _ => crate::fast::text::shape_line(cache, shaped_text, font_size, runs),
     };
-    let mut embedded = String::with_capacity(text.len() + 9);
-    embedded.push(open);
-    embedded.push_str(text);
-    embedded.push(mark);
-    embedded.push(PDF);
-    let mut embedded_runs = SmallVec::<[FontRun; 4]>::from(runs);
-    embedded_runs[0].len += open.len_utf8();
-    if let Some(last) = embedded_runs.last_mut() {
-        last.len += mark.len_utf8() + PDF.len_utf8();
+    if crate::bisim::reorder::needs_uax9_order(text, base) {
+        return crate::bisim::reorder::in_uax9_order(layout, text, base);
     }
-    let layout = crate::fast::text::shape_line(cache, &embedded, font_size, &embedded_runs);
-    let mut layout = unembed(layout, open.len_utf8(), text.len());
-    in_visual_order(&mut layout);
+    if embedding.is_some() || has_bidi(text) {
+        in_visual_order(&mut layout);
+    }
     layout
 }
 
@@ -318,6 +325,9 @@ fn row_stops(
         })
         .collect::<Vec<_>>();
 
+    // Where the visual run before the current one ends: a run with no
+    // glyphs (an isolate's PDI, a mark) sits there, and so do its stops.
+    let mut pen = x.start;
     for paragraph in &bidi.paragraphs {
         let start = paragraph.range.start.max(logical.start);
         let end = paragraph.range.end.min(logical.end);
@@ -335,9 +345,20 @@ fn row_stops(
                 .copied()
                 .collect::<Vec<_>>();
             let Some(&(_, run_left, _)) = run_glyphs.first() else {
+                for (offset, _) in text[visual_run.clone()].char_indices() {
+                    stops.push(IndexPosition {
+                        index: visual_run.start + offset,
+                        x: pen,
+                    });
+                }
+                stops.push(IndexPosition {
+                    index: visual_run.end,
+                    x: pen,
+                });
                 continue;
             };
             let run_right = run_glyphs.last().map_or(x.end, |(_, _, right)| *right);
+            pen = run_right;
             let mut by_index = run_glyphs.clone();
             by_index.sort_by_key(|(index, _, _)| *index);
 

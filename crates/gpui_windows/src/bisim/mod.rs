@@ -220,4 +220,144 @@ mod tests {
         );
         Ok(())
     }
+
+    /// The characters of `text` in the order a line shows them, left to
+    /// right: one per cluster, in the order of its first glyph.
+    fn shown(line: &ShapedLine, text: &str) -> String {
+        let mut indices = visual(line)
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        indices.dedup();
+        indices
+            .into_iter()
+            .map(|index| text[index..].chars().next().unwrap())
+            .collect()
+    }
+
+    /// Bisim's web app isolates a name or a channel in a Persian sentence
+    /// (FSI ... PDI), which DirectWrite does not implement: `#general` came
+    /// out as `general#`.
+    #[test]
+    fn an_isolated_name_keeps_its_mark_in_front_in_a_persian_paragraph() -> Result<()> {
+        let (_, text_system) = text_systems()?;
+        let text = "پیام به \u{2068}#general\u{2069}";
+        let line = shape(&text_system, text);
+        let order = shown(&line, text);
+        assert!(order.starts_with("#general"), "{order:?}");
+        assert!(order.ends_with('پ'), "the paragraph reads from the right: {order:?}");
+        let hash = text.find('#').unwrap();
+        // The caret after "#" is on its right, and at the end of the text,
+        // past the PDI, on the left where the paragraph ends.
+        assert!(px(0.) < line.x_for_index(hash + 1));
+        assert!(line.x_for_index(hash + 1) < line.x_for_index(hash + 2));
+        assert_eq!(line.x_for_index(text.len()), px(0.), "it ends on the left");
+        assert_eq!(line.index_for_x(px(1.)), Some(hash), "a click on the \"#\"");
+
+        let text = "سلام \u{2068}@Banana Tester\u{2069}!";
+        let order = shown(&shape(&text_system, text), text);
+        assert!(order.starts_with("!@Banana Tester"), "{order:?}");
+
+        // Each isolate initiator, and one isolating Persian in English.
+        for (text, expected) in [
+            ("پیام به \u{2066}#general\u{2069}", "#general"),
+            ("پیام به \u{2067}#general\u{2069}", "general#"),
+            // A Persian name reads from its right, its "@" first.
+            ("Hi \u{2068}@سارا\u{2069}!", "Hi اراس@!"),
+        ] {
+            let order = shown(&shape(&text_system, text), text);
+            assert!(order.starts_with(expected), "{text:?}: {order:?}");
+        }
+        Ok(())
+    }
+
+    /// Two isolated names in one Persian sentence: each keeps its mark in
+    /// front, and the caret walks each name left to right.
+    #[test]
+    fn two_isolated_names_map_the_caret_inside_each() -> Result<()> {
+        let (_, text_system) = text_systems()?;
+        let text = "پیام به \u{2068}#general\u{2069} از \u{2068}@Banana Tester\u{2069} رسید";
+        let line = shape(&text_system, text);
+        let order = shown(&line, text);
+        assert!(order.contains("#general"), "{order:?}");
+        assert!(order.contains("@Banana Tester"), "{order:?}");
+        assert!(
+            order.find("@Banana Tester") < order.find("#general"),
+            "the later name is further left: {order:?}"
+        );
+        for name in ["#general", "@Banana Tester"] {
+            let start = text.find(name).unwrap();
+            let xs = (start..=start + name.len())
+                .map(|index| line.x_for_index(index))
+                .collect::<Vec<_>>();
+            assert!(
+                xs.windows(2).skip(1).all(|pair| pair[0] < pair[1]),
+                "{name}: {xs:?}"
+            );
+            assert_eq!(
+                line.index_for_x(line.x_for_index(start + 1) - px(1.)),
+                Some(start),
+                "a click on the mark of {name}"
+            );
+        }
+        Ok(())
+    }
+
+    /// A word put back in order keeps its glyphs where the shaper spaced
+    /// them, a ZWNJ included: DirectWrite places the ZWNJ of "تب‌ها" inside
+    /// the "ب", and taking that offset for the ZWNJ's own width opened a gap
+    /// after the "ب" and closed the space before it.
+    #[test]
+    fn a_word_moved_by_a_tab_keeps_its_spacing() -> Result<()> {
+        let (_, text_system) = text_systems()?;
+        let word = "و تب\u{200c}ها";
+        let spacing = |text: &str| {
+            let line = shape(&text_system, text);
+            let start = text.find(word).unwrap();
+            let mut glyphs = line
+                .runs
+                .iter()
+                .flat_map(|run| &run.glyphs)
+                .filter(|glyph| glyph.index >= start && !text[glyph.index..].starts_with('\u{200c}'))
+                .map(|glyph| (glyph.position.x, glyph.id))
+                .collect::<Vec<_>>();
+            glyphs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            let left = glyphs[0].0;
+            glyphs
+                .into_iter()
+                .map(|(x, id)| ((x - left).as_f32().round() as i32, id))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spacing(&format!("سلام\t{word}")), spacing(word));
+        Ok(())
+    }
+
+    /// What an isolate does that an embedding does not: from outside it is a
+    /// neutral, so a number after it stays in the sentence around it rather
+    /// than joining the name.
+    #[test]
+    fn a_number_after_an_isolated_name_stays_out_of_it() -> Result<()> {
+        let (_, text_system) = text_systems()?;
+        let text = "پیام \u{2068}Bisim\u{2069} 2";
+        let order = shown(&shape(&text_system, text), text);
+        assert!(order.starts_with("2 Bisim"), "{order:?}");
+        Ok(())
+    }
+
+    /// A tab is reset to the paragraph's level (UAX #9 L1): in a Persian
+    /// line it stays part of the right-to-left flow instead of splitting the
+    /// line into pieces read left to right.
+    #[test]
+    fn a_tab_keeps_a_persian_line_right_to_left() -> Result<()> {
+        let (_, text_system) = text_systems()?;
+        for (text, expected) in [
+            ("سلام\tدنیا", "ایند\tمالس"),
+            ("یک\tدو\tسه", "هس\tود\tکی"),
+        ] {
+            let line = shape(&text_system, text);
+            assert_eq!(shown(&line, text), expected, "{text:?}");
+            assert_eq!(line.x_for_index(0), line.width(), "{text:?}");
+        }
+        Ok(())
+    }
 }
