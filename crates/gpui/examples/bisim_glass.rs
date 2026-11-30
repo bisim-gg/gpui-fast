@@ -59,11 +59,13 @@ struct Theme {
     menu: Hsla,
     dialog: Hsla,
     scrim: Hsla,
-    accent: Hsla,
     danger: Hsla,
     card: Hsla,
     code: Hsla,
     hover: Hsla,
+    /// The glass's saturation and brightness.
+    saturation: f32,
+    brightness: f32,
 }
 
 impl Theme {
@@ -75,17 +77,18 @@ impl Theme {
                 text: rgb(0xf2f3f5).into(),
                 muted: hsla(225. / 360., 0.06, 0.70, 1.),
                 faint: hsla(225. / 360., 0.05, 0.52, 1.),
-                bar: hsla(228. / 360., 0.10, 0.10, 0.50),
+                bar: hsla(228. / 360., 0.10, 0.12, 0.30),
                 bar_edge: hsla(0., 0., 1., 0.10),
                 control: hsla(0., 0., 1., 0.08),
-                menu: hsla(228. / 360., 0.10, 0.11, 0.62),
-                dialog: hsla(228. / 360., 0.10, 0.12, 0.66),
+                menu: hsla(228. / 360., 0.10, 0.11, 0.44),
+                dialog: hsla(228. / 360., 0.10, 0.12, 0.50),
                 scrim: hsla(0., 0., 0., 0.42),
-                accent: rgb(0x22c55e).into(),
                 danger: rgb(0xf04c4c).into(),
                 card: hsla(228. / 360., 0.08, 0.16, 1.),
                 code: hsla(228. / 360., 0.10, 0.08, 1.),
                 hover: hsla(0., 0., 1., 0.025),
+                saturation: 1.8,
+                brightness: 0.8,
             }
         } else {
             Theme {
@@ -94,17 +97,18 @@ impl Theme {
                 text: rgb(0x16171a).into(),
                 muted: hsla(225. / 360., 0.06, 0.36, 1.),
                 faint: hsla(225. / 360., 0.05, 0.52, 1.),
-                bar: hsla(0., 0., 1., 0.56),
+                bar: hsla(0., 0., 1., 0.42),
                 bar_edge: hsla(0., 0., 0., 0.08),
                 control: hsla(0., 0., 0., 0.05),
-                menu: hsla(0., 0., 1., 0.64),
-                dialog: hsla(0., 0., 1., 0.70),
+                menu: hsla(0., 0., 1., 0.52),
+                dialog: hsla(0., 0., 1., 0.58),
                 scrim: hsla(0., 0., 0., 0.30),
-                accent: rgb(0x16a34a).into(),
                 danger: rgb(0xdc2626).into(),
                 card: hsla(225. / 360., 0.20, 0.95, 1.),
                 code: hsla(225. / 360., 0.16, 0.93, 1.),
                 hover: hsla(0., 0., 0., 0.025),
+                saturation: 1.7,
+                brightness: 1.08,
             }
         }
     }
@@ -121,7 +125,12 @@ struct Message {
     reactions: &'static [(&'static str, u32)],
 }
 
-const fn message(author: &'static str, color: u32, time: &'static str, text: &'static str) -> Message {
+const fn message(
+    author: &'static str,
+    color: u32,
+    time: &'static str,
+    text: &'static str,
+) -> Message {
     Message {
         author,
         color,
@@ -136,56 +145,154 @@ const fn message(author: &'static str, color: u32, time: &'static str, text: &'s
 
 fn messages() -> Vec<Message> {
     vec![
-        message("Sara", 0xf472b6, "Today at 09:12", "Morning! The new build is up, glass everywhere."),
+        message(
+            "Sara",
+            0xf472b6,
+            "Today at 09:12",
+            "Morning! The new build is up, glass everywhere.",
+        ),
         Message {
             picture: Some(|p| p.alps.clone()),
             reactions: &[("🔥", 12), ("😍", 7)],
-            ..message("Nima", 0x60a5fa, "Today at 09:14", "Took this on the way up to Tochal yesterday.")
+            ..message(
+                "Nima",
+                0x60a5fa,
+                "Today at 09:14",
+                "Took this on the way up to Tochal yesterday.",
+            )
         },
-        message("Arash", 0xfbbf24, "Today at 09:15", "That blue is unreal. Is the lake really that colour?"),
+        message(
+            "Arash",
+            0xfbbf24,
+            "Today at 09:15",
+            "That blue is unreal. Is the lake really that colour?",
+        ),
         message("Nima", 0x60a5fa, "Today at 09:15", "No filter, promise."),
         Message {
-            embed: Some(("Bisim 0.0.120 is out", "Message search is faster, voice joins sooner, and the desktop app updates itself in the background.", 0x22c55e)),
-            ..message("Bisim", 0x22c55e, "Today at 09:20", "Release notes, for anyone who missed them:")
+            embed: Some((
+                "Bisim 0.0.120 is out",
+                "Message search is faster, voice joins sooner, and the desktop app updates itself in the background.",
+                0x22c55e,
+            )),
+            ..message(
+                "Bisim",
+                0x22c55e,
+                "Today at 09:20",
+                "Release notes, for anyone who missed them:",
+            )
         },
-        message("Leila", 0xa78bfa, "Today at 09:31", "سلام به همه! عکس‌ها خیلی قشنگن، مخصوصاً اون دریاچه."),
+        message(
+            "Leila",
+            0xa78bfa,
+            "Today at 09:31",
+            "سلام به همه! عکس‌ها خیلی قشنگن، مخصوصاً اون دریاچه.",
+        ),
         Message {
             picture: Some(|p| p.city.clone()),
-            ..message("Kian", 0x34d399, "Today at 09:40", "Tehran from the roof last night.")
+            ..message(
+                "Kian",
+                0x34d399,
+                "Today at 09:40",
+                "Tehran from the roof last night.",
+            )
         },
         Message {
             code: Some("let glass = Glass::regular();\ndiv().glass(glass).bg(tint)"),
-            ..message("Arash", 0xfbbf24, "Today at 09:44", "This is all it takes on an element now:")
+            ..message(
+                "Arash",
+                0xfbbf24,
+                "Today at 09:44",
+                "This is all it takes on an element now:",
+            )
         },
-        message("Sara", 0xf472b6, "Today at 09:45", "And hover, active and the theme can change any part of it."),
+        message(
+            "Sara",
+            0xf472b6,
+            "Today at 09:45",
+            "And hover, active and the theme can change any part of it.",
+        ),
         Message {
             picture: Some(|p| p.tiles.clone()),
             reactions: &[("✨", 21), ("🕌", 9), ("👏", 4)],
-            ..message("Leila", 0xa78bfa, "Today at 10:02", "Kashi tiles from the Nasir ol Molk mosque, for the colour test.")
+            ..message(
+                "Leila",
+                0xa78bfa,
+                "Today at 10:02",
+                "Kashi tiles from the Nasir ol Molk mosque, for the colour test.",
+            )
         },
-        message("Kian", 0x34d399, "Today at 10:05", "Scroll fast over that one, the header should keep up."),
+        message(
+            "Kian",
+            0x34d399,
+            "Today at 10:05",
+            "Scroll fast over that one, the header should keep up.",
+        ),
         Message {
             picture: Some(|p| p.sea.clone()),
-            ..message("Nima", 0x60a5fa, "Today at 10:20", "Caspian, early. Nobody else on the beach.")
+            ..message(
+                "Nima",
+                0x60a5fa,
+                "Today at 10:20",
+                "Caspian, early. Nobody else on the beach.",
+            )
         },
-        message("Arash", 0xfbbf24, "Today at 10:21", "Taking the weekend off for that."),
+        message(
+            "Arash",
+            0xfbbf24,
+            "Today at 10:21",
+            "Taking the weekend off for that.",
+        ),
         Message {
-            embed: Some(("Voice channel: Lounge", "4 people are talking. Join from the phone or the desktop app.", 0x60a5fa)),
+            embed: Some((
+                "Voice channel: Lounge",
+                "4 people are talking. Join from the phone or the desktop app.",
+                0x60a5fa,
+            )),
             ..message("Bisim", 0x22c55e, "Today at 10:30", "Lounge is busy:")
         },
         Message {
             picture: Some(|p| p.dunes.clone()),
             reactions: &[("🐪", 5)],
-            ..message("Sara", 0xf472b6, "Today at 10:48", "Maranjab dunes at sunset. Bring water.")
+            ..message(
+                "Sara",
+                0xf472b6,
+                "Today at 10:48",
+                "Maranjab dunes at sunset. Bring water.",
+            )
         },
-        message("Leila", 0xa78bfa, "Today at 10:50", "دفعه‌ی بعد منم میام! کی بریم؟"),
-        message("Kian", 0x34d399, "Today at 10:52", "Next month, once it is cooler."),
+        message(
+            "Leila",
+            0xa78bfa,
+            "Today at 10:50",
+            "دفعه‌ی بعد منم میام! کی بریم؟",
+        ),
+        message(
+            "Kian",
+            0x34d399,
+            "Today at 10:52",
+            "Next month, once it is cooler.",
+        ),
         Message {
             picture: Some(|p| p.alps.clone()),
-            ..message("Arash", 0xfbbf24, "Today at 11:03", "Same mountain, other side.")
+            ..message(
+                "Arash",
+                0xfbbf24,
+                "Today at 11:03",
+                "Same mountain, other side.",
+            )
         },
-        message("Nima", 0x60a5fa, "Today at 11:05", "We should make a channel for photos."),
-        message("Sara", 0xf472b6, "Today at 11:06", "Done: #photos. Pinned the best ones."),
+        message(
+            "Nima",
+            0x60a5fa,
+            "Today at 11:05",
+            "We should make a channel for photos.",
+        ),
+        message(
+            "Sara",
+            0xf472b6,
+            "Today at 11:06",
+            "Done: #photos. Pinned the best ones.",
+        ),
     ]
 }
 
@@ -222,7 +329,9 @@ impl GlassChat {
             pictures: Pictures::draw(),
             messages: messages(),
             scroll: ScrollHandle::new(),
-            initial_scroll: var("BISIM_GLASS_SCROLL").and_then(|v| v.parse().ok()).map(px),
+            initial_scroll: var("BISIM_GLASS_SCROLL")
+                .and_then(|v| v.parse().ok())
+                .map(px),
             autoscroll: var("BISIM_GLASS_AUTOSCROLL")
                 .and_then(|v| v.parse().ok())
                 .map(|speed| Autoscroll {
@@ -235,18 +344,27 @@ impl GlassChat {
         }
     }
 
-    /// The material, or none when glass is turned off.
-    fn glass(&self, glass: Glass) -> Glass {
-        if self.glass_on {
-            glass
-        } else {
-            Glass {
+    /// The theme's material: `blur`, bending of `refraction` over a band of
+    /// `width` (0: from the element's size) and a rim of `rim`, saturated and
+    /// brightened as the theme's glass is; none when glass is turned off.
+    fn material(&self, blur: f32, refraction: f32, width: f32, rim: f32) -> Glass {
+        if !self.glass_on {
+            return Glass {
                 blur: px(0.),
                 saturation: 1.,
+                brightness: 1.,
                 refraction: 0.,
                 refraction_width: px(0.),
                 rim: 0.,
-            }
+            };
+        }
+        Glass {
+            blur: px(blur),
+            saturation: self.theme.saturation,
+            brightness: self.theme.brightness,
+            refraction,
+            refraction_width: px(width),
+            rim,
         }
     }
 
@@ -278,7 +396,11 @@ impl GlassChat {
         }
         self.scroll.set_offset(point(px(0.), -y));
         if now >= auto.report_at && !auto.frames.is_empty() {
-            let mut frames: Vec<f64> = auto.frames.iter().map(|d| d.as_secs_f64() * 1000.).collect();
+            let mut frames: Vec<f64> = auto
+                .frames
+                .iter()
+                .map(|d| d.as_secs_f64() * 1000.)
+                .collect();
             frames.sort_by(f64::total_cmp);
             let average = frames.iter().sum::<f64>() / frames.len() as f64;
             let p99 = frames[((frames.len() as f64 * 0.99) as usize).min(frames.len() - 1)];
@@ -320,13 +442,7 @@ impl GlassChat {
             .flex()
             .items_center()
             .gap_3()
-            .glass(self.glass(Glass {
-                blur: px(18.),
-                saturation: 1.8,
-                refraction: 0.2,
-                refraction_width: px(14.),
-                rim: 0.35,
-            }))
+            .glass(self.material(18., 0.2, 14., 0.35))
             .bg(t.bar)
             .border_b_1()
             .border_color(t.bar_edge)
@@ -355,10 +471,12 @@ impl GlassChat {
                     },
                 )),
             )
-            .child(button("dialog", "⚑").on_click(cx.listener(|this, _, _, cx| {
-                this.scene = Scene::Dialog;
-                cx.notify();
-            })))
+            .child(
+                button("dialog", "⚑").on_click(cx.listener(|this, _, _, cx| {
+                    this.scene = Scene::Dialog;
+                    cx.notify();
+                })),
+            )
             .child(button("glass", "◐").on_click(cx.listener(|this, _, _, cx| {
                 this.glass_on = !this.glass_on;
                 cx.notify();
@@ -391,13 +509,7 @@ impl GlassChat {
             .flex()
             .items_center()
             .gap_3()
-            .glass(self.glass(Glass {
-                blur: px(16.),
-                saturation: 1.8,
-                refraction: 0.45,
-                refraction_width: px(0.),
-                rim: 0.7,
-            }))
+            .glass(self.material(10., 0.6, 16., 0.8))
             .bg(t.bar)
             .border_1()
             .border_color(t.bar_edge)
@@ -428,7 +540,13 @@ impl GlassChat {
                     .child("Message #general"),
             )
             .child(div().text_color(t.muted).text_size(px(18.)).child("☺"))
-            .child(div().pr_2().text_color(t.muted).text_size(px(13.)).child("GIF"))
+            .child(
+                div()
+                    .pr_2()
+                    .text_color(t.muted)
+                    .text_size(px(13.))
+                    .child("GIF"),
+            )
     }
 
     /// Who is typing, laid out right to left: the one element that is.
@@ -446,7 +564,7 @@ impl GlassChat {
             .flex()
             .items_center()
             .gap_2()
-            .glass(self.glass(Glass::clear()))
+            .glass(self.material(5., 0.6, 0., 0.8))
             .bg(if t.dark {
                 hsla(228. / 360., 0.1, 0.1, 0.35)
             } else {
@@ -494,7 +612,7 @@ impl GlassChat {
             .gap(px(2.))
             .invisible()
             .group_hover("message", |s| s.visible())
-            .glass(self.glass(Glass::clear()))
+            .glass(self.material(5., 0.6, 0., 0.8))
             .bg(if t.dark {
                 hsla(228. / 360., 0.1, 0.12, 0.45)
             } else {
@@ -529,7 +647,12 @@ impl GlassChat {
                             .text_size(px(15.))
                             .child(message.author),
                     )
-                    .child(div().text_color(t.faint).text_size(px(12.)).child(message.time)),
+                    .child(
+                        div()
+                            .text_color(t.faint)
+                            .text_size(px(12.))
+                            .child(message.time),
+                    ),
             )
             .child(
                 div()
@@ -549,14 +672,17 @@ impl GlassChat {
                     .font_family("Consolas")
                     .text_size(px(13.))
                     .text_color(if t.dark { rgb(0x7dd3fc) } else { rgb(0x0369a1) })
-                    .children(code.lines().map(|line| div().child(SharedString::from(line)))),
+                    .children(
+                        code.lines()
+                            .map(|line| div().child(SharedString::from(line))),
+                    ),
             );
         }
         if let Some((title, text, color)) = message.embed {
             body = body.child(
                 div()
                     .mt_1()
-                    .max_w(px(460.))
+                    .max_w(px(560.))
                     .rounded(px(8.))
                     .bg(t.card)
                     .border_l_4()
@@ -579,30 +705,34 @@ impl GlassChat {
             body = body.child(
                 img(picture(&self.pictures))
                     .mt_1()
-                    .w(px(420.))
-                    .h(px(236.))
+                    .w(px(560.))
+                    .h(px(315.))
                     .rounded(px(12.)),
             );
         }
         if !message.reactions.is_empty() {
-            body = body.child(div().flex().gap_1().mt_1().children(message.reactions.iter().map(
-                |(emoji, count)| {
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .px_2()
-                        .h(px(26.))
-                        .rounded(px(8.))
-                        .bg(t.control)
-                        .border_1()
-                        .border_color(t.bar_edge)
-                        .text_size(px(13.))
-                        .text_color(t.muted)
-                        .child(*emoji)
-                        .child(count.to_string())
-                },
-            )));
+            body = body.child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .mt_1()
+                    .children(message.reactions.iter().map(|(emoji, count)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .h(px(26.))
+                            .rounded(px(8.))
+                            .bg(t.control)
+                            .border_1()
+                            .border_color(t.bar_edge)
+                            .text_size(px(13.))
+                            .text_color(t.muted)
+                            .child(*emoji)
+                            .child(count.to_string())
+                    })),
+            );
         }
         div()
             .id(("message", index))
@@ -670,13 +800,7 @@ impl GlassChat {
                     .rounded(px(12.))
                     .flex()
                     .flex_col()
-                    .glass(self.glass(Glass {
-                        blur: px(22.),
-                        saturation: 1.7,
-                        refraction: 0.3,
-                        refraction_width: px(12.),
-                        rim: 0.5,
-                    }))
+                    .glass(self.material(22., 0.3, 12., 0.5))
                     .bg(t.menu)
                     .border_1()
                     .border_color(t.bar_edge)
@@ -731,13 +855,7 @@ impl GlassChat {
                         .flex()
                         .flex_col()
                         .gap_4()
-                        .glass(self.glass(Glass {
-                            blur: px(28.),
-                            saturation: 1.6,
-                            refraction: 0.25,
-                            refraction_width: px(18.),
-                            rim: 0.5,
-                        }))
+                        .glass(self.material(28., 0.25, 18., 0.5))
                         .bg(t.dialog)
                         .border_1()
                         .border_color(t.bar_edge)
@@ -757,10 +875,9 @@ impl GlassChat {
                                 .child("Leave Bisim Lounge?"),
                         )
                         .child(
-                            div()
-                                .text_size(px(15.))
-                                .text_color(t.muted)
-                                .child("You will not be able to rejoin unless you are invited again."),
+                            div().text_size(px(15.)).text_color(t.muted).child(
+                                "You will not be able to rejoin unless you are invited again.",
+                            ),
                         )
                         .child(
                             div()
@@ -870,7 +987,7 @@ impl Pictures {
     }
 }
 
-const PICTURE: (u32, u32) = (840, 472);
+const PICTURE: (u32, u32) = (1120, 630);
 
 /// A flat illustration: `shade` gives the colour at each point of a unit
 /// wide frame (y from 0 at the top to the frame's height), sampled four
@@ -890,7 +1007,9 @@ fn picture(shade: fn(f32, f32) -> [f32; 3]) -> Arc<RenderImage> {
         let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         *pixel = image::Rgba([byte(sum[2]), byte(sum[1]), byte(sum[0]), 255]);
     }
-    Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)]))
+    Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(
+        buffer
+    )]))
 }
 
 fn hex(color: u32) -> [f32; 3] {
@@ -911,13 +1030,21 @@ fn ridge(x: f32, base: f32, waves: &[(f32, f32, f32)]) -> f32 {
 
 fn alps(x: f32, y: f32) -> [f32; 3] {
     let sun = ((x - 0.72).powi(2) + (y - 0.17).powi(2)).sqrt();
-    if y < ridge(x, 0.30, &[(0.08, 9.0, 0.4), (0.03, 23.0, 1.0), (0.012, 61.0, 0.2)]) {
+    if y < ridge(
+        x,
+        0.30,
+        &[(0.08, 9.0, 0.4), (0.03, 23.0, 1.0), (0.012, 61.0, 0.2)],
+    ) {
         if sun < 0.055 {
             return hex(0xfff4d6);
         }
         return hex(0x7cc4f2);
     }
-    if y < ridge(x, 0.33, &[(0.08, 9.0, 0.4), (0.03, 23.0, 1.0), (0.012, 61.0, 0.2)]) {
+    if y < ridge(
+        x,
+        0.33,
+        &[(0.08, 9.0, 0.4), (0.03, 23.0, 1.0), (0.012, 61.0, 0.2)],
+    ) {
         return hex(0xf8fafc);
     }
     if y < ridge(x, 0.40, &[(0.06, 6.0, 2.0), (0.02, 31.0, 0.5)]) {
@@ -946,14 +1073,25 @@ fn city(x: f32, y: f32) -> [f32; 3] {
         if moon < 0.04 {
             return hex(0xfde68a);
         }
-        return if y < 0.2 { hex(0x1e1b4b) } else { hex(0x312e81) };
+        return if y < 0.2 {
+            hex(0x1e1b4b)
+        } else {
+            hex(0x312e81)
+        };
     }
     let cell_x = (x * 26.0).fract();
     let cell_y = ((y - top) * 90.0).fract();
-    let lit = (((x * 104.0).floor() * 7.0 + ((y * 90.0).floor()) * 13.0).sin() * 1000.0).fract() > 0.45;
+    let lit =
+        (((x * 104.0).floor() * 7.0 + ((y * 90.0).floor()) * 13.0).sin() * 1000.0).fract() > 0.45;
     if cell_x > 0.12 && cell_x < 0.88 && cell_y > 0.25 && cell_y < 0.75 && lit {
         let hue = ((column * 3.7).sin() * 100.0).fract().abs();
-        return if hue > 0.6 { hex(0xfbbf24) } else if hue > 0.3 { hex(0xfb923c) } else { hex(0xf472b6) };
+        return if hue > 0.6 {
+            hex(0xfbbf24)
+        } else if hue > 0.3 {
+            hex(0xfb923c)
+        } else {
+            hex(0xf472b6)
+        };
     }
     if cell_x < 0.06 || cell_x > 0.94 {
         return hex(0x0f0d24);
@@ -967,7 +1105,11 @@ fn sea(x: f32, y: f32) -> [f32; 3] {
         if sun < 0.09 {
             return hex(0xfff1c1);
         }
-        return if y < 0.15 { hex(0xfdba74) } else { hex(0xfb923c) };
+        return if y < 0.15 {
+            hex(0xfdba74)
+        } else {
+            hex(0xfb923c)
+        };
     }
     // A sail.
     let sail_x = (x - 0.30) / 0.08;
@@ -1021,7 +1163,11 @@ fn dunes(x: f32, y: f32) -> [f32; 3] {
         if sun < 0.07 {
             return hex(0xfffbeb);
         }
-        return if y < 0.12 { hex(0xf97316) } else { hex(0xfdba74) };
+        return if y < 0.12 {
+            hex(0xf97316)
+        } else {
+            hex(0xfdba74)
+        };
     }
     let near = ridge(x, 0.40, &[(0.06, 4.0, 2.2), (0.02, 11.0, 0.3)]);
     let far = ridge(x, 0.33, &[(0.04, 7.0, 0.9)]);
@@ -1031,10 +1177,18 @@ fn dunes(x: f32, y: f32) -> [f32; 3] {
     if y < near {
         // The lit and the shaded face of a dune.
         let slope = (x * 4.0 + 2.2).cos();
-        return if slope > 0.0 { hex(0xd97706) } else { hex(0xb45309) };
+        return if slope > 0.0 {
+            hex(0xd97706)
+        } else {
+            hex(0xb45309)
+        };
     }
     let slope = (x * 6.0 + 0.8).cos();
-    if slope > 0.0 { hex(0xea580c) } else { hex(0xc2410c) }
+    if slope > 0.0 {
+        hex(0xea580c)
+    } else {
+        hex(0xc2410c)
+    }
 }
 
 fn run_example() {
@@ -1043,6 +1197,11 @@ fn run_example() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // Measured scrolling keeps its pace whether the window has the
+                // focus or not.
+                inactive_frame_interval: std::env::var("BISIM_GLASS_AUTOSCROLL")
+                    .is_err()
+                    .then(|| Duration::from_micros(33_333)),
                 ..Default::default()
             },
             |window, cx| {
@@ -1051,7 +1210,11 @@ fn run_example() {
                         "adapter: {} ({}){}",
                         specs.device_name,
                         specs.driver_name,
-                        if specs.is_software_emulated { ", software" } else { "" }
+                        if specs.is_software_emulated {
+                            ", software"
+                        } else {
+                            ""
+                        }
                     );
                 }
                 cx.new(|_| GlassChat::new())
