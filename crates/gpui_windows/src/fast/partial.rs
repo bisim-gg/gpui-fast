@@ -86,7 +86,7 @@ use crate::DirectXAtlas;
 use crate::directx_renderer::RENDER_TARGET_FORMAT;
 
 /// More damage than this share of the window: the frame is drawn whole.
-const MAX_DAMAGE: f32 = 0.6;
+pub(crate) const MAX_DAMAGE: f32 = 0.6;
 /// More damage rectangles than this are merged into their box.
 const MAX_RECTS: usize = 8;
 /// More rectangles than this are first gathered into bands of the window.
@@ -631,7 +631,7 @@ fn orders_agree(pairs: &mut [(u32, u32)]) -> bool {
     true
 }
 
-fn tidy(rects: Vec<Area>, view: &Area) -> Vec<Area> {
+pub(crate) fn tidy(rects: Vec<Area>, view: &Area) -> Vec<Area> {
     let mut rects: Vec<Area> = rects
         .into_iter()
         .map(|r| r.pixels().and(view))
@@ -1023,7 +1023,7 @@ impl Partial {
         let plan = if canvas.last.is_empty() || canvas.clear != clear {
             None
         } else {
-            plan(&canvas.last, &sigs, view)
+            crate::bisim::glass::widen(plan(&canvas.last, &sigs, view), scene, view)
         };
         let drawn = match canvas.make(
             device,

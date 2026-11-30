@@ -48,6 +48,7 @@ pub(crate) struct FrameState {
     pub(crate) rounded_masks: crate::fast::rounded_clip::Masks,
     /// Set where overdraw culling is not wanted (`fast::occlusion::wanted`).
     pub(crate) skip_occlusion: bool,
+    pub(crate) bisim_glass: crate::bisim::glass::GlassFrame,
 }
 
 impl FrameState {
@@ -241,7 +242,7 @@ pub(crate) fn draw_scene_masked(
             device_context,
             &pipelines.quad_pipeline,
             batch_params,
-            scene.quads.len() as u32,
+            crate::bisim::glass::opaque_quads(target, frame, scene, &viewport)?,
         )?;
         let _ = depth_scale;
     }
@@ -264,6 +265,9 @@ pub(crate) fn draw_scene_masked(
         }
         if let PrimitiveBatch::Quads(range) = &batch {
             quad_cursor += range.len() as u32;
+        }
+        if crate::bisim::glass::draw_batch(target, frame, scene, &batch, mask)? {
+            continue;
         }
         if let PrimitiveBatch::PolychromeSprites {
             texture_id,

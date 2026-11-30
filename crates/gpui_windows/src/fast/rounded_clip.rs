@@ -253,7 +253,8 @@ fn restore_globals(
         .global_params_buffer
         .as_ref()
         .context("global params buffer missing")?;
-    let mut params = crate::fast::frame::scene_globals(viewport, false);
+    let mut params =
+        crate::fast::frame::scene_globals(viewport, crate::bisim::glass::draws_opaque(frame));
     params.depth_scale = target.depth_scale.unwrap_or(0.0);
     crate::fast::globals::write_globals(frame, target.device_context, buffer, &[params])?;
     unsafe {

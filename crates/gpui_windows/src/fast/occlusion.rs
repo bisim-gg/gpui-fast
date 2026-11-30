@@ -233,7 +233,8 @@ impl Occlusion {
     /// The largest occluders among `scene`'s quads and images;
     /// `opaque_image` tells whether a sprite's pixels are all opaque.
     pub(crate) fn of(scene: &Scene, opaque_image: impl Fn(&PolychromeSprite) -> bool) -> Occlusion {
-        Occlusion::collect(&scene.quads, &scene.polychrome_sprites, opaque_image)
+        let (quads, sprites) = crate::bisim::glass::occluders(scene);
+        Occlusion::collect(quads, sprites, opaque_image)
     }
 
     #[cfg(test)]

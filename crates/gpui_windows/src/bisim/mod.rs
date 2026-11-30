@@ -1,10 +1,12 @@
-//! Bisim's changes to the Windows text system: the fonts an app loads come
-//! before the system's for a character a font lacks (`app_fonts`), and the
-//! right-to-left text of `gpui::bisim::bidi` is checked against DirectWrite
-//! itself, the shaping and wrapping run on the real shaper.
+//! Bisim's changes to the Windows platform: the fonts an app loads come
+//! before the system's for a character a font lacks (`app_fonts`), the glass
+//! material is drawn on Direct3D 11 (`glass`), and the right-to-left text of
+//! `gpui::bisim::bidi` is checked against DirectWrite itself, the shaping and
+//! wrapping run on the real shaper.
 //! Everything Bisim changes in gpui-fast is listed in `docs/bisim.md`.
 
 pub(crate) mod app_fonts;
+pub(crate) mod glass;
 
 #[cfg(test)]
 mod tests {
