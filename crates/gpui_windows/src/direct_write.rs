@@ -217,6 +217,7 @@ impl DirectWriteState {
                     )
                 })
                 .or_else(|| crate::fast::font_fallback::font_info(this, components, font))?;
+            let info = crate::bisim::app_fonts::with_app_fallbacks(info, font, this, components);
 
             let font_id = FontId(this.fonts.len());
             let font_face_key = info.font_face.cast::<IUnknown>().unwrap().as_raw().addr();

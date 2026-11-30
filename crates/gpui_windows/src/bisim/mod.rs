@@ -1,6 +1,10 @@
-//! Bisim's right-to-left text checked against DirectWrite itself: the
-//! shaping and wrapping in `gpui::bisim::bidi`, run on the real shaper.
+//! Bisim's changes to the Windows text system: the fonts an app loads come
+//! before the system's for a character a font lacks (`app_fonts`), and the
+//! right-to-left text of `gpui::bisim::bidi` is checked against DirectWrite
+//! itself, the shaping and wrapping run on the real shaper.
 //! Everything Bisim changes in gpui-fast is listed in `docs/bisim.md`.
+
+pub(crate) mod app_fonts;
 
 #[cfg(test)]
 mod tests {
@@ -245,7 +249,10 @@ mod tests {
         let line = shape(&text_system, text);
         let order = shown(&line, text);
         assert!(order.starts_with("#general"), "{order:?}");
-        assert!(order.ends_with('پ'), "the paragraph reads from the right: {order:?}");
+        assert!(
+            order.ends_with('پ'),
+            "the paragraph reads from the right: {order:?}"
+        );
         let hash = text.find('#').unwrap();
         // The caret after "#" is on its right, and at the end of the text,
         // past the PDI, on the left where the paragraph ends.
@@ -318,7 +325,9 @@ mod tests {
                 .runs
                 .iter()
                 .flat_map(|run| &run.glyphs)
-                .filter(|glyph| glyph.index >= start && !text[glyph.index..].starts_with('\u{200c}'))
+                .filter(|glyph| {
+                    glyph.index >= start && !text[glyph.index..].starts_with('\u{200c}')
+                })
                 .map(|glyph| (glyph.position.x, glyph.id))
                 .collect::<Vec<_>>();
             glyphs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
@@ -363,7 +372,9 @@ mod tests {
                         boundaries.next();
                         rows.push(Vec::new());
                     }
-                    rows.last_mut().unwrap().push((glyph.position.x.as_f32(), glyph.index));
+                    rows.last_mut()
+                        .unwrap()
+                        .push((glyph.position.x.as_f32(), glyph.index));
                 }
             }
             for pair in rows.windows(2) {
@@ -373,12 +384,13 @@ mod tests {
             }
             for row in &mut rows {
                 row.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-                let shown = row
-                    .iter()
-                    .map(|(_, index)| *index)
-                    .collect::<Vec<_>>();
+                let shown = row.iter().map(|(_, index)| *index).collect::<Vec<_>>();
                 if let Some(ix) = shown.iter().position(|index| *index == at) {
-                    assert_eq!(shown.get(ix + 1), Some(&(at + 1)), "width {width}: {shown:?}");
+                    assert_eq!(
+                        shown.get(ix + 1),
+                        Some(&(at + 1)),
+                        "width {width}: {shown:?}"
+                    );
                     broke_inside_the_name |= !shown.contains(&tester);
                 }
             }
@@ -405,10 +417,8 @@ mod tests {
     #[test]
     fn a_tab_keeps_a_persian_line_right_to_left() -> Result<()> {
         let (_, text_system) = text_systems()?;
-        for (text, expected) in [
-            ("سلام\tدنیا", "ایند\tمالس"),
-            ("یک\tدو\tسه", "هس\tود\tکی"),
-        ] {
+        for (text, expected) in [("سلام\tدنیا", "ایند\tمالس"), ("یک\tدو\tسه", "هس\tود\tکی")]
+        {
             let line = shape(&text_system, text);
             assert_eq!(shown(&line, text), expected, "{text:?}");
             assert_eq!(line.x_for_index(0), line.width(), "{text:?}");
