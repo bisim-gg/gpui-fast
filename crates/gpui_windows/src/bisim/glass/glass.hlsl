@@ -32,14 +32,14 @@ cbuffer GlassParams: register(b4) {
     // Composite: the captured region's origin (x, y), its shrink factor, 1 / it.
     float4 glass_region;
     // Composite: saturation, opacity, bending at the edge (pixels), band width (pixels).
+    // Blur: saturation and lightness, applied by the second axis.
     float4 glass_material;
     // Composite: rim strength, rim width (pixels), light direction x, y.
     float4 glass_light;
     // Composite: the viewport's width, height, and its top left in the target.
     float4 glass_viewport;
     // Composite: 1 to magnify with a cubic B-spline, else bilinear; 1 to
-    // bend red and blue apart (software adapters, WARP, get neither); the
-    // brightness, applied to the sRGB colour as CSS brightness() is.
+    // bend red and blue apart. Software adapters (WARP) get neither.
     float4 glass_quality;
 };
 
@@ -78,10 +78,11 @@ float4 glass_downsample_fragment(float4 position: SV_Position): SV_Target {
     return sum * 0.125;
 }
 
-float3 glass_saturate(float3 color, float saturation);
+float3 glass_saturate(float3 color, float saturation, float lightness);
 
 // One axis of a Gaussian, each tap a bilinear sample standing for two texels;
-// the second axis also saturates (glass_material.x), in straight colour.
+// the second axis also saturates and lightens or deepens (glass_material.xy),
+// in straight colour.
 float4 glass_blur_fragment(float4 position: SV_Position): SV_Target {
     float2 direction = glass_blur.xy;
     float4 sum = glass_fetch(position.xy) * glass_blur.z;
@@ -95,8 +96,9 @@ float4 glass_blur_fragment(float4 position: SV_Position): SV_Target {
                 + glass_fetch(position.xy - direction * tap.z)) * tap.w;
         }
     }
-    if (abs(glass_material.x - 1.0) > 0.001 && sum.a > 0.0) {
-        sum.rgb = glass_saturate(sum.rgb / sum.a, glass_material.x) * sum.a;
+    bool changes = abs(glass_material.x - 1.0) > 0.001 || abs(glass_material.y - 1.0) > 0.001;
+    if (changes && sum.a > 0.0) {
+        sum.rgb = glass_saturate(sum.rgb / sum.a, glass_material.x, glass_material.y) * sum.a;
     }
     return sum;
 }
@@ -161,18 +163,17 @@ bool glass_in_gamut(float3 c) {
     return all(c >= -0.0005) && all(c <= 1.0005);
 }
 
-// Scales `color`'s chroma by `saturation` in Oklab, so hues hold; a colour
-// the full scale would take out of sRGB is scaled as far as it stays in.
-float3 glass_saturate(float3 color, float saturation) {
-    if (abs(saturation - 1.0) < 0.001) {
-        return color;
-    }
+// Scales `color`'s lightness by `lightness` and its chroma by `saturation`
+// in Oklab, so hues hold and a deepened colour keeps its chroma; a colour the
+// full scale would take out of sRGB is scaled as far as it stays in.
+float3 glass_saturate(float3 color, float saturation, float lightness) {
     float3 lab = glass_linear_to_oklab(color);
+    lab.x *= lightness;
     float3 full = glass_oklab_to_linear(float3(lab.x, lab.yz * saturation));
-    if (saturation < 1.0 || glass_in_gamut(full)) {
-        return saturate(full);
+    if (glass_in_gamut(full)) {
+        return full;
     }
-    float low = 1.0;
+    float low = 0.0;
     float high = saturation;
     [loop] for (uint i = 0; i < 6; ++i) {
         float middle = 0.5 * (low + high);
@@ -265,7 +266,7 @@ GlassFragmentOutput glass_composite_fragment(GlassFragmentInput input) {
 
     float alpha = backdrop.a;
     float3 color = alpha > 0.0 ? backdrop.rgb / alpha : float3(0.0, 0.0, 0.0);
-    color = glass_linear_to_srgb(color) * glass_quality.z;
+    color = glass_linear_to_srgb(color);
 
     // The rim: a pixel of light along the edge, brightest where the edge
     // faces the light and a little where it faces away (light through the

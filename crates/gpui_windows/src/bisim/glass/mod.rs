@@ -180,6 +180,7 @@ struct Captured {
     region: [u32; 4],
     sigma: f32,
     saturation: f32,
+    brightness: f32,
     shrink: u32,
     result: Texture,
     /// The valid part of `result`.
@@ -241,7 +242,8 @@ fn draw(
                     region,
                     sigma,
                     saturation,
-                }) => glass.capture(target, scene, region, sigma, saturation)?,
+                    brightness,
+                }) => glass.capture(target, scene, region, sigma, [saturation, brightness])?,
                 Some(GlassPass::Composite(composite)) => {
                     glass.composite(target, scene, &composite)?
                 }
@@ -534,7 +536,7 @@ impl GlassFrame {
         scene: &Scene,
         region: Bounds<ScaledPixels>,
         sigma: f32,
-        saturation: f32,
+        [saturation, brightness]: [f32; 2],
     ) -> Result<()> {
         let (device, context) = (target.device, target.device_context);
         let saved = Saved::take(context);
@@ -676,6 +678,7 @@ impl GlassFrame {
             let vectors = taps.len().div_ceil(2) as f32;
             params.blur = [1.0, 0.0, centre, vectors];
             params.material[0] = 1.0;
+            params.material[1] = 1.0;
             pass(
                 context,
                 objects,
@@ -688,6 +691,7 @@ impl GlassFrame {
             // shrunk level for each one the composite draws.
             params.blur = [0.0, 1.0, centre, vectors];
             params.material[0] = saturation;
+            params.material[1] = brightness;
             pass(
                 context,
                 objects,
@@ -710,6 +714,7 @@ impl GlassFrame {
             region: [x0, y0, x1, y1],
             sigma,
             saturation,
+            brightness,
             shrink,
             result,
             size,
@@ -738,6 +743,7 @@ impl GlassFrame {
             captured.scene == key
                 && (captured.sigma - glass.sigma).abs() < 0.01
                 && (captured.saturation - glass.saturation).abs() < 0.01
+                && (captured.brightness - glass.brightness).abs() < 0.01
                 && cx0 >= x0 - 1.0
                 && cy0 >= y0 - 1.0
                 && cx1 <= x1 + 1.0
@@ -792,7 +798,7 @@ impl GlassFrame {
             quality: [
                 (!self.software && captured.shrink >= 4) as u32 as f32,
                 !self.software as u32 as f32,
-                glass.brightness,
+                0.0,
                 0.0,
             ],
             ..Params::default()

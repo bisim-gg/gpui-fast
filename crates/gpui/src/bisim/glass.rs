@@ -4,7 +4,7 @@
 //!
 //! The material is the backdrop, blurred ([`Glass::blur`], a standard
 //! deviation as CSS takes it), saturated ([`Glass::saturation`]) and
-//! brightened or darkened ([`Glass::brightness`]), bent
+//! lightened or deepened ([`Glass::brightness`]), bent
 //! outward along the element's rounded edge ([`Glass::refraction`]) and lit
 //! by a thin rim brighter where the edge faces the light, which comes from
 //! the top and the start side ([`Glass::rim`]). The element's own background
@@ -84,9 +84,11 @@ pub struct Glass {
     /// How saturated the blurred backdrop is made: 1 leaves it, 1.8 is the
     /// iOS look, 0 is grey. Chroma is scaled in Oklab, so hues hold.
     pub saturation: f32,
-    /// How bright the blurred backdrop is made, as CSS `brightness()`: 1
-    /// leaves it, 0.6 darkens it for dark glass without greying its colours
-    /// as a dark tint over it would, 1.1 lifts it for light glass.
+    /// How light the blurred backdrop is made: its Oklab lightness is
+    /// scaled by this and its chroma kept (as far as sRGB holds it), so 0.7
+    /// deepens colours for dark glass where a dark tint, or CSS
+    /// `brightness()`, would grey them (orange to amber, not to brown), and
+    /// 1.1 lifts them for light glass. 1 leaves it.
     pub brightness: f32,
     /// How strongly the backdrop bends outward near the rounded edge, from 0
     /// (flat, frosted) to 1 (the backdrop at the edge comes from a band
@@ -166,7 +168,8 @@ pub trait GlassStyled: Styled + Sized {
         self
     }
 
-    /// Brightens (above 1) or darkens (below 1) the blurred backdrop.
+    /// Lightens (above 1) or deepens (below 1) the blurred backdrop, keeping
+    /// its chroma: see [`Glass::brightness`].
     fn backdrop_brightness(mut self, brightness: f32) -> Self {
         self.style().glass.brightness = Some(brightness);
         self
@@ -312,7 +315,7 @@ impl Painted {
                 [
                     fixed(self.sigma, LENGTH_SCALE),
                     fixed(self.saturation, FACTOR_SCALE),
-                    0,
+                    fixed(self.brightness, FACTOR_SCALE),
                     0,
                 ],
             ),
@@ -415,7 +418,8 @@ pub fn glass_sprites(
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum GlassPass {
-    /// Read the backdrop over `region`, blur it and saturate it.
+    /// Read the backdrop over `region`, blur it, saturate it and change its
+    /// lightness.
     Capture {
         /// The region to read, in the target's device pixels.
         region: Bounds<ScaledPixels>,
@@ -423,6 +427,8 @@ pub enum GlassPass {
         sigma: f32,
         /// See [`Glass::saturation`].
         saturation: f32,
+        /// See [`Glass::brightness`].
+        brightness: f32,
     },
     /// Draw the material.
     Composite(GlassComposite),
@@ -480,6 +486,7 @@ pub fn glass_pass(sprite: &PolychromeSprite) -> Option<GlassPass> {
             region: sprite.bounds.intersect(&sprite.content_mask.bounds),
             sigma,
             saturation: factor(tile.bounds.origin.y),
+            brightness: factor(tile.bounds.size.width),
         });
     }
     Some(GlassPass::Composite(GlassComposite {

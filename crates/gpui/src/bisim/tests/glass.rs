@@ -96,9 +96,11 @@ fn glass_sprites_carry_the_material_to_the_renderer() {
             region,
             sigma,
             saturation,
+            brightness,
         }) => {
             assert_eq!(sigma, 24.);
             assert_eq!(saturation, 1.7);
+            assert_eq!(brightness, 0.8);
             assert_eq!(region.origin.x.0, 0.);
             assert_eq!(region.origin.y.0, 0.);
             assert_eq!(region.right().0, 330. + reach);
