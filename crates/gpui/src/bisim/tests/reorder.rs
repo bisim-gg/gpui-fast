@@ -1,8 +1,15 @@
-//! Tests of `bisim::reorder`: isolates and tabs put in UAX #9's order.
-//! DirectWrite itself is tested in `gpui_windows`'s `bisim` tests.
+//! Tests of `bisim::reorder`: isolates and tabs put in UAX #9's order, and
+//! the base of a copied line read from its glyphs. DirectWrite itself is
+//! tested in `gpui_windows`'s `bisim` tests.
 
-use crate::bisim::reorder::{in_uax9_order, isolates_as_embeddings, needs_uax9_order};
-use crate::{FontId, GlyphId, LayoutDirection, LineLayout, ShapedGlyph, ShapedRun, point, px};
+use crate::bisim::reorder::{
+    base_from_glyphs, in_logical_order, in_uax9_order, isolates_as_embeddings, needs_uax9_order,
+};
+use crate::{
+    FontId, GlyphId, LayoutDirection, LineLayout, ShapedGlyph, ShapedLine, ShapedRun, point, px,
+};
+use smallvec::SmallVec;
+use std::sync::Arc;
 
 fn glyph_at(x: f32, index: usize) -> ShapedGlyph {
     ShapedGlyph {
@@ -110,4 +117,28 @@ fn an_isolated_name_keeps_its_characters_together() {
     let shaped = drawn(text, &[hash + 1, hash, 4, 2, 0]);
     let line = in_uax9_order(shaped, text, LayoutDirection::Rtl);
     assert_eq!(order(&line), [hash, hash + 1, 4, 2, 0]);
+}
+
+#[test]
+fn a_copy_of_a_forced_line_keeps_its_base() {
+    // "ab!" shaped with a right-to-left base: "!" on the left. A copy of
+    // its layout (GPUI Kit's tab expansion makes one) has no note.
+    let text = "ab!";
+    let layout = drawn(text, &[2, 0, 1]);
+    assert!(!in_logical_order(&layout));
+    assert_eq!(base_from_glyphs(&layout, text), Some(LayoutDirection::Rtl));
+    assert_eq!(base_from_glyphs(&drawn(text, &[0, 1, 2]), text), None);
+
+    let line = ShapedLine {
+        layout: Arc::new(layout),
+        text: text.into(),
+        decoration_runs: SmallVec::new(),
+    };
+    assert_eq!(line.x_for_index(text.len()), px(0.), "it ends on the left");
+    assert_eq!(line.x_for_index(0), px(10.));
+    assert_eq!(line.paragraph_direction(), Some(LayoutDirection::Rtl));
+
+    // A Persian line in its own order is its own.
+    let text = "אב";
+    assert_eq!(base_from_glyphs(&drawn(text, &[2, 0]), text), None);
 }

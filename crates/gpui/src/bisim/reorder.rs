@@ -18,7 +18,7 @@
 //! is also the order caret stops are computed in, so the caret goes where
 //! the text is drawn.
 
-use crate::bisim::bidi::level;
+use crate::bisim::bidi::{automatic_base, level};
 use crate::{LayoutDirection, LineLayout, Pixels, ShapedGlyph, ShapedRun, point};
 use std::{cmp::Ordering, collections::BTreeMap};
 use unicode_bidi::{BidiClass, BidiInfo};
@@ -246,4 +246,50 @@ pub(crate) fn in_uax9_order(layout: LineLayout, text: &str, base: LayoutDirectio
         runs,
         len: layout.len,
     }
+}
+
+/// The base direction a line of `text` was shaped with, read from where its
+/// glyphs are, when it is not its own: `Some` only when the line's own base
+/// (its first strong character) does not give its glyphs' order and the
+/// other base does.
+///
+/// For a line whose note (`bisim::line_notes`) did not travel with it: a
+/// copy of a line shaped with a forced base, as GPUI Kit makes when it
+/// expands the tabs of a textarea row it shaped with its paragraph's
+/// direction.
+pub(crate) fn base_from_glyphs(layout: &LineLayout, text: &str) -> Option<LayoutDirection> {
+    if layout.len != text.len() || layout.runs.iter().all(|run| run.glyphs.is_empty()) {
+        return None;
+    }
+    let (glyphs, starts) = clusters(layout, text);
+    let mut drawn = glyphs.iter().map(|(_, glyph, _)| glyph.index).collect::<Vec<_>>();
+    drawn.dedup();
+    if drawn.windows(2).all(|pair| pair[0] < pair[1]) && !crate::bisim::bidi::has_bidi(text) {
+        return None;
+    }
+    let own = automatic_base(text);
+    if cluster_order(text, own, &starts) == drawn {
+        return None;
+    }
+    let other = match own {
+        LayoutDirection::Ltr => LayoutDirection::Rtl,
+        LayoutDirection::Rtl => LayoutDirection::Ltr,
+    };
+    (cluster_order(text, other, &starts) == drawn).then_some(other)
+}
+
+/// Whether `layout`'s glyphs, in the order its runs hold them, go left to
+/// right with their byte indices: a line nothing reordered. Checked before
+/// [`base_from_glyphs`] without sorting anything.
+pub(crate) fn in_logical_order(layout: &LineLayout) -> bool {
+    let mut last: Option<(usize, Pixels)> = None;
+    for glyph in layout.runs.iter().flat_map(|run| &run.glyphs) {
+        if let Some((index, x)) = last
+            && (glyph.index < index || glyph.position.x < x)
+        {
+            return false;
+        }
+        last = Some((glyph.index, glyph.position.x));
+    }
+    true
 }

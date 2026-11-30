@@ -117,8 +117,11 @@ fn fingerprint(text: &str, layout: &LineLayout, rows: usize) -> u64 {
 /// asked for and kept with the line, or `None` when the line can't be
 /// reordered and upstream's glyph walk maps it.
 pub(crate) fn line_stops(line: &Arc<LineLayout>, text: &str) -> Option<Rc<CaretStops>> {
-    let forced = forced_line(line);
-    if !crate::bisim::bidi::reorders(text, forced) {
+    let noted = forced_line(line);
+    if noted.is_none()
+        && !crate::bisim::bidi::reorders(text, None)
+        && crate::bisim::reorder::in_logical_order(line)
+    {
         return None;
     }
     let key = fingerprint(text, line, 0);
@@ -132,6 +135,15 @@ pub(crate) fn line_stops(line: &Arc<LineLayout>, text: &str) -> Option<Rc<CaretS
     });
     if kept.is_some() {
         return kept;
+    }
+    // A copy of a forced line carries no note: its glyphs tell its base.
+    let forced = noted.or_else(|| {
+        let base = crate::bisim::reorder::base_from_glyphs(line, text)?;
+        note_forced_line(line, base);
+        Some(base)
+    });
+    if !crate::bisim::bidi::reorders(text, forced) {
+        return None;
     }
     let stops = Rc::new(CaretStops::for_line(line, text, forced)?);
     LINES.with(|notes| notes.borrow_mut().entry(line).stops = Some((key, stops.clone())));
