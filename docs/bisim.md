@@ -51,7 +51,30 @@ prints Persian test strings, which the console's code page cannot.
   direction of the elements around it. A line whose forced direction differs
   from its own skips the line layout cache, whose key is the text alone (fast's
   recent-shapes cache still answers it, keyed by the embedded text), and is
-  noted beside the line for caret mapping.
+  noted beside the line for caret mapping. A copy of such a line (GPUI Kit
+  makes one to widen a row's tabs) carries no note, so a line with no note
+  whose glyphs are out of text order has its base read from them
+  (`bisim::reorder::base_from_glyphs`): the other base when its own does not
+  give their order and the other does.
+- **Isolates and tabs** (`bisim::reorder`): DirectWrite implements explicit
+  embeddings but not isolates (UAX #9 X5a to X5c), which Bisim's web strings
+  put around every name and channel in a Persian sentence (FSI ... PDI): a
+  channel came out as `general#`, a name as `Banana Tester@`. Under the
+  right-to-left embedding a Persian paragraph is shaped in, a tab also went
+  back to DirectWrite's left-to-right paragraph level (L1) and split the
+  line into pieces read left to right. A line with isolates is shaped with
+  them held as embeddings of the same direction (FSI by its first strong
+  character) and length, which gives the text inside an isolate its
+  direction and its brackets their mirroring; a line with isolates, or a
+  right-to-left line with a tab, is then put in the order UAX #9 itself
+  gives it (`unicode_bidi`, which implements isolates and L1): each visual
+  run in turn, its clusters by byte index (backwards in a right-to-left
+  run), each cluster's glyphs as the shaper spaced them. So from outside an
+  isolate is a neutral, as on the web: in `پیام \u{2068}Bisim\u{2069} 2` the 2 stays in the
+  Persian sentence instead of joining the name. A character that takes no
+  room (a ZWNJ, which DirectWrite places inside the glyph before it) keeps
+  none when moved. Caret stops follow the same order, and a visual run with
+  no glyphs (a PDI) has its stops where it sits.
 - **Caret mapping** (Zed PR #57239, closed unmerged upstream): caret stops for
   every character boundary, computed from the glyphs and the text, back
   `ShapedLine::{index_for_x, closest_index_for_x, x_for_index}`, the new
@@ -186,7 +209,8 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
 
 New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
-`direction.rs`, `line_notes.rs`, `text_direction.rs`, `text_hit.rs`, `tests/`),
+`direction.rs`, `line_notes.rs`, `reorder.rs`, `text_direction.rs`,
+`text_hit.rs`, `tests/`),
 `crates/gpui_windows/src/bisim/mod.rs`, `crates/gpui/examples/bisim_rtl.rs`
 and this page.
 
@@ -264,6 +288,12 @@ right and are handled in the app where they show.
 
 ### GPUI Kit's parts under this branch's direction
 
+What follows is GPUI Kit 0.11.0 as published. Bisim's app now uses Bisim's
+GPUI Kit fork (`../gpui-kit`, branch `bisim`, its `BISIM.md`), which
+patches the textarea (each row shaped with its paragraph's direction, a
+selection in pieces, arrow keys by paragraph, tabs widened on screen) and
+the scrollbar's side.
+
 Observed on 2026-11-30 in the scratch application above (a right-to-left
 window, GPUI Kit left to right), with real mouse and keyboard input sent
 through Win32 `SendInput`:
@@ -330,7 +360,9 @@ Not opened: tooltips, `Select`, date pickers, sheets and notifications.
   right-aligned paragraph; a click and the hand on a link in right-aligned
   text in a window), the direction set around a `deferred` element and
   around a nested view built again on its own, as both are prepainted and
-  painted (`tests/deferred.rs`), and the wheel over a mirrored `list`. Most of the caret and split tests are #57239's and
+  painted (`tests/deferred.rs`), the wheel over a mirrored `list`, and
+  isolates and tabs put in UAX #9's order, and the base of a copied forced
+  line (`tests/reorder.rs`). Most of the caret and split tests are #57239's and
   #57240's, adapted. Note that `cargo test -p gpui --lib` without
   `--features test-support` does not compile on gpui-fast itself
   (`scene.rs` tests use `HitboxId::placeholder`, which is behind that
@@ -385,6 +417,12 @@ Not opened: tooltips, `Select`, date pickers, sheets and notifications.
 - Truncation and `line_clamp` with an ellipsis were only checked by eye, in
   the example: a truncated Persian channel name and a Persian message
   clamped to two lines put the ellipsis on the left. Not tested otherwise.
+- Isolates go to the platform as embeddings: the glyph a neutral character
+  right next to an isolate gets (a bracket's mirroring) follows the
+  embedding, while where it goes follows the isolate. An embedding left open
+  inside an isolate is not closed by its PDI, which is the isolate's PDF
+  now. UAX #9's own order is used only for a line with isolates or a
+  right-to-left line with a tab; other lines keep the shaper's order.
 - Only Windows (DirectWrite) was built and run. The embeddings that give a
   paragraph its base direction should work with CoreText and cosmic-text,
   which implement UAX #9 explicit embeddings, but macOS, Linux and the web
