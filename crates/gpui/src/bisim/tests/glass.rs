@@ -71,6 +71,7 @@ fn glass_sprites_carry_the_material_to_the_renderer() {
         blur: px(12.),
         saturation: 1.7,
         brightness: 0.8,
+        max_lightness: 0.45,
         refraction: 0.4,
         refraction_width: px(10.),
         rim: 0.6,
@@ -97,10 +98,12 @@ fn glass_sprites_carry_the_material_to_the_renderer() {
             sigma,
             saturation,
             brightness,
+            max_lightness,
         }) => {
             assert_eq!(sigma, 24.);
             assert_eq!(saturation, 1.7);
             assert_eq!(brightness, 0.8);
+            assert_eq!(max_lightness, 0.45);
             assert_eq!(region.origin.x.0, 0.);
             assert_eq!(region.origin.y.0, 0.);
             assert_eq!(region.right().0, 330. + reach);
@@ -116,6 +119,7 @@ fn glass_sprites_carry_the_material_to_the_renderer() {
     assert_eq!(composite.sigma, 24.);
     assert_eq!(composite.saturation, 1.7);
     assert_eq!(composite.brightness, 0.8);
+    assert_eq!(composite.max_lightness, 0.45);
     assert_eq!(composite.refraction, 0.4);
     assert_eq!(composite.refraction_width, 20.);
     assert_eq!(composite.rim, 0.6);

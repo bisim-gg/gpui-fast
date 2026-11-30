@@ -408,7 +408,7 @@ Not opened: tooltips, `Select`, date pickers, sheets and notifications.
 ## Glass
 
 An element's background can show what is painted behind it, blurred,
-saturated, brightened or darkened, bent outward near its rounded edge, and
+saturated, brightened or darkened, kept below a lightness, bent outward near its rounded edge, and
 lit by a one pixel rim brighter where the edge faces the light (from the
 top and the start side: the right in a right-to-left layout). The element's
 own background is the tint over it, and the material fades with the
@@ -423,6 +423,7 @@ div()
     .backdrop_blur(px(18.))        // the Gaussian's standard deviation, as CSS takes it
     .backdrop_saturation(1.8)      // chroma scaled in Oklab, hues kept
     .backdrop_brightness(0.8)      // Oklab lightness, chroma kept: deepens, never greys
+    .backdrop_max_lightness(0.4)   // nothing lighter than this: white reads as dark
     .glass_refraction(0.3)         // 0 flat (frosted), 1 strong bending at the edge
     .glass_rim(0.5)                // the lit rim
     .bg(hsla(0., 0., 0.1, 0.3))    // the tint, over the material
@@ -584,10 +585,14 @@ app may also turn glass off on a software adapter
 
 ### Known gaps of glass
 
-- Glass does not adapt to the content under it as iOS's does: dark glass
-  over bright content turns deep amber or deep blue (lightness scaled,
-  chroma kept) and its light text loses contrast; the app's tint has to
-  carry legibility.
+- Glass does not adapt to the content under it as iOS's does. What stands
+  in for it is `max_lightness`: the backdrop's Oklab lightness is left alone
+  up to 0.6 of the ceiling and brought towards the ceiling past it, along an
+  exponential that meets the straight part with the same slope, so dark
+  glass under light text stays dark over a white picture while colours keep
+  their chroma (test: `a_lightness_ceiling_darkens_white_and_leaves_dark_alone`).
+  Without it, dark glass over white turns mid grey and faint text on it
+  cannot be read. Light glass has no floor yet.
 - While an element fades (opacity below 1) its own drop shadow shows
   through the material in proportion.
 - Glass reads what this window paints, never the desktop behind it (that

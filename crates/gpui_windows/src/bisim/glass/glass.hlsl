@@ -32,7 +32,8 @@ cbuffer GlassParams: register(b4) {
     // Composite: the captured region's origin (x, y), its shrink factor, 1 / it.
     float4 glass_region;
     // Composite: saturation, opacity, bending at the edge (pixels), band width (pixels).
-    // Blur: saturation and lightness, applied by the second axis.
+    // Blur: saturation, lightness and the lightness ceiling, applied by the
+    // second axis.
     float4 glass_material;
     // Composite: rim strength, rim width (pixels), light direction x, y.
     float4 glass_light;
@@ -78,11 +79,11 @@ float4 glass_downsample_fragment(float4 position: SV_Position): SV_Target {
     return sum * 0.125;
 }
 
-float3 glass_saturate(float3 color, float saturation, float lightness);
+float3 glass_saturate(float3 color, float saturation, float lightness, float ceiling);
 
 // One axis of a Gaussian, each tap a bilinear sample standing for two texels;
-// the second axis also saturates and lightens or deepens (glass_material.xy),
-// in straight colour.
+// the second axis also saturates, lightens or deepens, and keeps it under the
+// ceiling (glass_material.xyz), in straight colour.
 float4 glass_blur_fragment(float4 position: SV_Position): SV_Target {
     float2 direction = glass_blur.xy;
     float4 sum = glass_fetch(position.xy) * glass_blur.z;
@@ -96,9 +97,11 @@ float4 glass_blur_fragment(float4 position: SV_Position): SV_Target {
                 + glass_fetch(position.xy - direction * tap.z)) * tap.w;
         }
     }
-    bool changes = abs(glass_material.x - 1.0) > 0.001 || abs(glass_material.y - 1.0) > 0.001;
+    bool changes = abs(glass_material.x - 1.0) > 0.001 || abs(glass_material.y - 1.0) > 0.001
+        || glass_material.z < 0.999;
     if (changes && sum.a > 0.0) {
-        sum.rgb = glass_saturate(sum.rgb / sum.a, glass_material.x, glass_material.y) * sum.a;
+        sum.rgb = glass_saturate(sum.rgb / sum.a, glass_material.x, glass_material.y,
+            glass_material.z) * sum.a;
     }
     return sum;
 }
@@ -163,12 +166,28 @@ bool glass_in_gamut(float3 c) {
     return all(c >= -0.0005) && all(c <= 1.0005);
 }
 
-// Scales `color`'s lightness by `lightness` and its chroma by `saturation`
-// in Oklab, so hues hold and a deepened colour keeps its chroma; a colour the
-// full scale would take out of sRGB is scaled as far as it stays in.
-float3 glass_saturate(float3 color, float saturation, float lightness) {
+// Oklab lightness `l` kept at or below `ceiling`: left alone up to a knee
+// at 0.6 of it, then brought towards the ceiling along an exponential that
+// meets the straight part with the same slope, so no band shows.
+float glass_ceiling(float l, float ceiling) {
+    if (ceiling >= 0.999) {
+        return l;
+    }
+    float knee = 0.6 * ceiling;
+    if (l <= knee) {
+        return l;
+    }
+    float room = max(ceiling - knee, 0.0001);
+    return knee + room * (1.0 - exp(-(l - knee) / room));
+}
+
+// Scales `color`'s lightness by `lightness`, keeps it under `ceiling`, and
+// scales its chroma by `saturation`, in Oklab, so hues hold and a deepened
+// colour keeps its chroma; a colour the full scale would take out of sRGB is
+// scaled as far as it stays in.
+float3 glass_saturate(float3 color, float saturation, float lightness, float ceiling) {
     float3 lab = glass_linear_to_oklab(color);
-    lab.x *= lightness;
+    lab.x = glass_ceiling(lab.x * lightness, ceiling);
     float3 full = glass_oklab_to_linear(float3(lab.x, lab.yz * saturation));
     if (glass_in_gamut(full)) {
         return full;

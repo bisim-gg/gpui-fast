@@ -309,6 +309,7 @@ fn plain(blur: f32) -> Glass {
         blur: px(blur),
         saturation: 1.,
         brightness: 1.,
+        max_lightness: 1.,
         refraction: 0.,
         refraction_width: px(0.),
         rim: 0.,
@@ -396,6 +397,55 @@ fn glass_over_one_colour_is_that_colour() {
                 );
             }
         }
+    }
+}
+
+/// The Oklab lightness of an sRGB pixel.
+fn oklab_lightness([r, g, b, _]: [u8; 4]) -> f32 {
+    let linear = |v: u8| {
+        let v = v as f32 / 255.;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let (r, g, b) = (linear(r), linear(g), linear(b));
+    let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+    let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+    let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+    0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
+}
+
+/// A ceiling brings white down to it, and leaves a colour darker than its
+/// knee as it was: dark glass stays dark over a white picture without
+/// greying what is already dark.
+#[test]
+fn a_lightness_ceiling_darkens_white_and_leaves_dark_alone() {
+    let mut harness = harness!();
+    let (width, height) = (160, 80);
+    let glass = Glass {
+        max_lightness: 0.4,
+        ..plain(6.)
+    };
+    for (color, low, high) in [
+        (0xffffffff_u32, 0.36, 0.405),
+        // Oklab lightness 0.22, under the knee (0.24): left alone.
+        (0x1a1a1aff, 0.205, 0.23),
+    ] {
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(sp(0., 0., 160., 80.), color));
+        add_glass(&mut scene, &glass, sp(20., 10., 120., 60.), 8.);
+        scene.finish();
+        let pixels = harness.render(&scene, (width, height), rgba(0x000000ff));
+        let inside = oklab_lightness(pixel(&pixels, width, 80, 40));
+        assert!(
+            (low..=high).contains(&inside),
+            "{color:08x}: lightness {inside} under the ceiling, not in {low}..{high}"
+        );
+        let outside = pixel(&pixels, width, 5, 5);
+        let [r, g, b, a] = color.to_be_bytes();
+        assert!(close(outside, [r, g, b, a], 1), "outside the glass: {outside:?}");
     }
 }
 

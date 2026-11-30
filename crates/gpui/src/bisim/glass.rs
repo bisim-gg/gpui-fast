@@ -4,7 +4,8 @@
 //!
 //! The material is the backdrop, blurred ([`Glass::blur`], a standard
 //! deviation as CSS takes it), saturated ([`Glass::saturation`]) and
-//! lightened or deepened ([`Glass::brightness`]), bent
+//! lightened or deepened ([`Glass::brightness`]), kept below a lightness
+//! where it must stay dark under light text ([`Glass::max_lightness`]), bent
 //! outward along the element's rounded edge ([`Glass::refraction`]) and lit
 //! by a thin rim brighter where the edge faces the light, which comes from
 //! the top and the start side ([`Glass::rim`]). The element's own background
@@ -65,10 +66,12 @@ const MAX_REFRACTION_WIDTH: f32 = 128.0;
 /// for the last bilinear tap.
 const REACH_MARGIN: f32 = 2.0;
 /// A composite's tile id: the rim's strength in its low bits, then whether
-/// the light comes from the right, then the brightness.
+/// the light comes from the right, then the brightness, then the ceiling.
 const RIM_BITS: u32 = 0x3FF;
 const RTL_FLAG: u32 = 1 << 10;
 const BRIGHTNESS_SHIFT: u32 = 11;
+const BRIGHTNESS_BITS: u32 = 0x7FF;
+const CEILING_SHIFT: u32 = 22;
 /// How wide the rim is, in pixels.
 const RIM_WIDTH: f32 = 1.0;
 
@@ -90,6 +93,12 @@ pub struct Glass {
     /// `brightness()`, would grey them (orange to amber, not to brown), and
     /// 1.1 lifts them for light glass. 1 leaves it.
     pub brightness: f32,
+    /// The lightest the material gets, in Oklab lightness (0 black, 1
+    /// white): lighter parts of the backdrop are brought down to it softly,
+    /// darker ones are left alone, and colours keep their chroma. Dark glass
+    /// under light text sets it so a white picture behind it still reads as
+    /// dark, which iOS does by adapting its material. 1 leaves it.
+    pub max_lightness: f32,
     /// How strongly the backdrop bends outward near the rounded edge, from 0
     /// (flat, frosted) to 1 (the backdrop at the edge comes from a band
     /// width beyond it). This is what reads as glass rather than plastic.
@@ -109,6 +118,7 @@ impl Default for Glass {
             blur: px(0.),
             saturation: 1.,
             brightness: 1.,
+            max_lightness: 1.,
             refraction: 0.,
             refraction_width: px(0.),
             rim: 0.,
@@ -124,6 +134,7 @@ impl Glass {
             blur: px(14.),
             saturation: 1.8,
             brightness: 1.,
+            max_lightness: 1.,
             refraction: 0.35,
             refraction_width: px(0.),
             rim: 0.55,
@@ -137,6 +148,7 @@ impl Glass {
             blur: px(5.),
             saturation: 1.6,
             brightness: 1.,
+            max_lightness: 1.,
             refraction: 0.6,
             refraction_width: px(0.),
             rim: 0.8,
@@ -150,6 +162,7 @@ impl Glass {
             || self.rim > 0.
             || (self.saturation - 1.).abs() > f32::EPSILON
             || (self.brightness - 1.).abs() > f32::EPSILON
+            || self.max_lightness < 1.
     }
 }
 
@@ -172,6 +185,13 @@ pub trait GlassStyled: Styled + Sized {
     /// its chroma: see [`Glass::brightness`].
     fn backdrop_brightness(mut self, brightness: f32) -> Self {
         self.style().glass.brightness = Some(brightness);
+        self
+    }
+
+    /// Keeps the blurred backdrop at or below this Oklab lightness, softly:
+    /// see [`Glass::max_lightness`].
+    fn backdrop_max_lightness(mut self, lightness: f32) -> Self {
+        self.style().glass.max_lightness = Some(lightness);
         self
     }
 
@@ -199,6 +219,7 @@ pub trait GlassStyled: Styled + Sized {
         refinement.blur = Some(glass.blur);
         refinement.saturation = Some(glass.saturation);
         refinement.brightness = Some(glass.brightness);
+        refinement.max_lightness = Some(glass.max_lightness);
         refinement.refraction = Some(glass.refraction);
         refinement.refraction_width = Some(glass.refraction_width);
         refinement.rim = Some(glass.rim);
@@ -219,6 +240,7 @@ struct Painted {
     sigma: f32,
     saturation: f32,
     brightness: f32,
+    max_lightness: f32,
     refraction: f32,
     refraction_width: f32,
     rim: f32,
@@ -287,6 +309,7 @@ impl Painted {
             sigma,
             saturation: glass.saturation.clamp(0., 8.),
             brightness: glass.brightness.clamp(0., 2.),
+            max_lightness: glass.max_lightness.clamp(0., 1.),
             refraction,
             refraction_width,
             rim: glass.rim.clamp(0., 1.),
@@ -316,7 +339,7 @@ impl Painted {
                     fixed(self.sigma, LENGTH_SCALE),
                     fixed(self.saturation, FACTOR_SCALE),
                     fixed(self.brightness, FACTOR_SCALE),
-                    0,
+                    fixed(self.max_lightness, FACTOR_SCALE),
                 ],
             ),
         }
@@ -324,7 +347,9 @@ impl Painted {
 
     fn composite(&self, corner_radii: Corners<ScaledPixels>) -> PolychromeSprite {
         let rim = fixed(self.rim, FACTOR_SCALE) as u32 & RIM_BITS;
-        let brightness = (fixed(self.brightness, FACTOR_SCALE) as u32) << BRIGHTNESS_SHIFT;
+        let brightness =
+            (fixed(self.brightness, FACTOR_SCALE) as u32 & BRIGHTNESS_BITS) << BRIGHTNESS_SHIFT;
+        let ceiling = (fixed(self.max_lightness, FACTOR_SCALE) as u32) << CEILING_SHIFT;
         PolychromeSprite {
             order: 0,
             pad: 0,
@@ -335,7 +360,7 @@ impl Painted {
             corner_radii,
             tile: tile(
                 COMPOSITE_INDEX,
-                rim | brightness | if self.rtl { RTL_FLAG } else { 0 },
+                rim | brightness | ceiling | if self.rtl { RTL_FLAG } else { 0 },
                 fixed(self.rim_width, LENGTH_SCALE) as u32,
                 [
                     fixed(self.sigma, LENGTH_SCALE),
@@ -429,6 +454,8 @@ pub enum GlassPass {
         saturation: f32,
         /// See [`Glass::brightness`].
         brightness: f32,
+        /// See [`Glass::max_lightness`].
+        max_lightness: f32,
     },
     /// Draw the material.
     Composite(GlassComposite),
@@ -452,6 +479,8 @@ pub struct GlassComposite {
     pub saturation: f32,
     /// See [`Glass::brightness`].
     pub brightness: f32,
+    /// See [`Glass::max_lightness`].
+    pub max_lightness: f32,
     /// See [`Glass::refraction`].
     pub refraction: f32,
     /// The bending band's width.
@@ -487,6 +516,7 @@ pub fn glass_pass(sprite: &PolychromeSprite) -> Option<GlassPass> {
             sigma,
             saturation: factor(tile.bounds.origin.y),
             brightness: factor(tile.bounds.size.width),
+            max_lightness: factor(tile.bounds.size.height),
         });
     }
     Some(GlassPass::Composite(GlassComposite {
@@ -498,7 +528,8 @@ pub fn glass_pass(sprite: &PolychromeSprite) -> Option<GlassPass> {
         saturation: factor(tile.bounds.origin.y),
         refraction: factor(tile.bounds.size.width),
         refraction_width: length(tile.bounds.size.height),
-        brightness: (tile.tile_id.0 >> BRIGHTNESS_SHIFT) as f32 / FACTOR_SCALE,
+        brightness: ((tile.tile_id.0 >> BRIGHTNESS_SHIFT) & BRIGHTNESS_BITS) as f32 / FACTOR_SCALE,
+        max_lightness: (tile.tile_id.0 >> CEILING_SHIFT) as f32 / FACTOR_SCALE,
         rim: (tile.tile_id.0 & RIM_BITS) as f32 / FACTOR_SCALE,
         rim_width: tile.padding as f32 / LENGTH_SCALE,
         rtl: tile.tile_id.0 & RTL_FLAG != 0,
