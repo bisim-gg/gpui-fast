@@ -254,8 +254,55 @@ GPUI Kit's direction is forced left to right after `gpui_kit::init` on every
 machine, a Persian Windows included. The cost is GPUI Kit's own
 direction-aware parts: its positioner, arrow keys and chevrons stay left to
 right and are handled in the app where they show.
-Scrolling the scroller by wheel and its scrollbar's side in a right-to-left
-window were not seen: the wheel could not be driven from a script here.
+
+### GPUI Kit's parts under this branch's direction
+
+Observed on 2026-11-30 in the scratch application above (a right-to-left
+window, GPUI Kit left to right), with real mouse and keyboard input sent
+through Win32 `SendInput`:
+
+- **Textarea** (the composer). GPUI Kit does not use `WrappedLine`: it wraps
+  a paragraph itself (`input/editor/display_map/text_wrapper.rs`), shapes
+  each visual row with `shape_line` as a line of its own
+  (`input/base/element.rs`, `layout_lines`) and places the rows itself, each
+  aligned by its paragraph's first strong character
+  (`LineLayout::start_align`). The caret, a click, a drag, Up and Down go
+  through the row's `ShapedLine` (`x_for_index`, `closest_index_for_x`,
+  `index_for_x`), which this branch's shadows make bidi-aware, so within a
+  row they are right. Home and End go to the paragraph's start and end
+  (GPUI Kit's choice for a textarea), on the right and the left of a
+  Persian paragraph. Three things are not right:
+  - A row's base direction is its own. Each row is shaped alone and
+    `TextDirection::Auto` takes the row's first strong character, so a
+    continuation row of a Persian paragraph that starts with a Latin word
+    ("Bisim desktop ...") is laid out left to right, its words in the wrong
+    order. The shaper sees only the row, so this branch cannot give it its
+    paragraph's base. A `.text_direction(..)` around the textarea reaches
+    every row (through `Window::with_text_style`) and puts them right, but it
+    is one base for the whole textarea: an English paragraph in a composer
+    forced right to left gets its end punctuation on the left.
+  - A selection is painted as one rectangle per row, from the caret position
+    of its start to that of its end. In a row that mixes directions the
+    selected characters can lie apart, and other characters are highlighted.
+  - Left and Right follow GPUI Kit's direction (`arrows_mirrored`), now
+    always left to right: in a Persian paragraph Left moves the caret right.
+- **Context menu** (`ContextMenu`, GPUI's `anchored` at the pointer): opens
+  to the left of the pointer, its items mirrored. A **submenu** (an
+  `anchored` element whose child is placed with `left(..)`) opens on the
+  left, where the mirrored inset puts it; its chevron still points right and
+  Right still opens it (both read GPUI Kit's direction).
+- **Popover and dropdown menu** (GPUI Kit's `Popup` and `Positioner`, not
+  `anchored`): their content mirrors, but they open from the trigger's left
+  edge, growing right, since GPUI Kit places them by its own direction.
+  Given the corner by this branch's direction
+  (`Popover::anchor(Anchor::TopRight)`,
+  `dropdown_menu_with_anchor(Anchor::TopRight, ..)` in a right-to-left
+  window) they open from the trigger's right edge, growing left.
+- **Scrolling.** The wheel scrolls a mirrored `list` and `MessageScroller`
+  as it does a left-to-right one. The scrollbar stays on the right: GPUI
+  Kit's `Scrollbar` places itself by its `ScrollbarPlacement` (right unless
+  told otherwise), not by a direction, and `MessageScroller` takes no
+  placement from its caller.
 
 ## Tests
 
@@ -295,8 +342,8 @@ window were not seen: the wheel could not be driven from a script here.
   Through `WrappedLine` (its shadows), `TextLayout` and the hitboxes this is
   accounted for. Code that reads the `WrappedLineLayout` directly is not: its
   own `index_for_position` and `position_for_index` (reached through
-  `TextLayout::line_layout_for_index`), and GPUI Kit's textarea, which reads
-  `unwrapped_layout` and `wrap_boundaries` itself.
+  `TextLayout::line_layout_for_index`). GPUI Kit's textarea does not read
+  it: it wraps and shapes rows itself (see GPUI Kit above).
 - Mirroring does not reach elements that build their own `Style` beyond
   `list` and `anchored`: `canvas`, `surface`, `container_query`,
   `image_cache`, the `Text` element's node (a leaf, so only its own margins
