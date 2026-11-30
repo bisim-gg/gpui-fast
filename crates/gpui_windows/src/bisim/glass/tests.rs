@@ -1125,3 +1125,136 @@ fn glass_compile_time() {
     super::compile(&source, "glass_pass_vertex", "vs_4_1").unwrap();
     eprintln!("pass vertex: {:?}", start.elapsed());
 }
+
+/// Bending moves the backdrop along the edge's band and leaves the middle
+/// as it is: stripes under a pill with and without refraction differ near
+/// its rounded ends and not in its middle.
+#[test]
+fn refraction_bends_the_backdrop_near_the_edge_only() {
+    let mut harness = harness!();
+    let (width, height) = (360, 120);
+    let pill = sp(30., 30., 300., 60.);
+    let render = |harness: &mut Harness, refraction: f32| {
+        let mut scene = Scene::default();
+        add_stripes(&mut scene, sp(0., 0., 360., 120.), 9.);
+        let glass = Glass {
+            refraction,
+            refraction_width: px(18.),
+            ..plain(2.)
+        };
+        add_glass(&mut scene, &glass, pill, 30.);
+        scene.finish();
+        harness.render(&scene, (width, height), rgba(0x000000ff))
+    };
+    let flat = render(&mut harness, 0.);
+    let bent = render(&mut harness, 0.8);
+    let differs = |x0: u32, x1: u32, y0: u32, y1: u32| {
+        (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .filter(|&(x, y)| !close(pixel(&flat, width, x, y), pixel(&bent, width, x, y), 6))
+            .count()
+    };
+    // The middle, more than a band in from every edge.
+    assert_eq!(differs(110, 250, 52, 68), 0);
+    // The rounded ends, inside the band.
+    let ends = differs(32, 46, 40, 80) + differs(314, 328, 40, 80);
+    assert!(ends > 200, "only {ends} pixels bent at the ends");
+}
+
+/// Glass painted by a real element tree, inside a rounded container that
+/// clips its children, at the window's scale factor: clipped by the
+/// container's rounded corners, blurred inside, and nothing changed outside
+/// the glass element.
+#[gpui::test]
+fn glass_inside_a_rounded_clip_is_clipped_by_it(cx: &mut gpui::TestAppContext) {
+    use gpui::{AppContext as _, GlassStyled as _, IntoElement, ParentElement as _, Styled as _};
+
+    struct View(bool);
+    impl gpui::Render for View {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let stripes = (0..24).map(|index| {
+                let colors = [0xe11d48, 0x2563eb, 0x16a34a, 0xf59e0b];
+                gpui::div()
+                    .w(px(10.))
+                    .h_full()
+                    .bg(gpui::rgb(colors[index % 4]))
+            });
+            let mut glass = gpui::div()
+                .absolute()
+                .left_0()
+                .bottom_0()
+                .w(px(240.))
+                .h(px(60.));
+            if self.0 {
+                glass = glass.backdrop_blur(px(6.));
+            }
+            gpui::div().size_full().bg(gpui::white()).child(
+                gpui::div()
+                    .absolute()
+                    .left(px(10.))
+                    .top(px(10.))
+                    .w(px(240.))
+                    .h(px(120.))
+                    .rounded(px(30.))
+                    .overflow_hidden()
+                    .flex()
+                    .children(stripes)
+                    .child(glass),
+            )
+        }
+    }
+    let Some(mut harness) = Harness::new() else {
+        eprintln!("skipped: no Direct3D 11 device");
+        return;
+    };
+    let mut render = |with: bool| {
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| cx.new(|_| View(with)))
+                .unwrap()
+        });
+        window
+            .update(cx, |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let scale = window.scale_factor();
+                let side = (260. * scale) as u32;
+                let scene = window.painted_scene();
+                let has_glass = scene
+                    .polychrome_sprites
+                    .iter()
+                    .any(|sprite| gpui::glass_pass(sprite).is_some())
+                    || scene.layers.frames.iter().any(|frame| {
+                        frame.content.scene().is_some_and(|child| {
+                            child
+                                .polychrome_sprites
+                                .iter()
+                                .any(|sprite| gpui::glass_pass(sprite).is_some())
+                        })
+                    });
+                assert_eq!(has_glass, with);
+                (
+                    harness.render(scene, (side, side), rgba(0xffffffff)),
+                    side,
+                    scale,
+                )
+            })
+            .unwrap()
+    };
+    let (without, side, scale) = render(false);
+    let (with, _, _) = render(true);
+    let at = |x: f32, y: f32| ((x * scale) as u32, (y * scale) as u32);
+    // The container's bottom left corner, cut by its radius: the page.
+    let (x, y) = at(12., 128.);
+    assert_eq!(pixel(&with, side, x, y), [255, 255, 255, 255]);
+    // Inside the glass the stripes are blurred: no pure stripe colour.
+    let (x, y) = at(130., 100.);
+    let found = pixel(&with, side, x, y);
+    assert_ne!(found, pixel(&without, side, x, y), "not blurred");
+    // Above the glass, nothing changed.
+    for (x, y) in [at(60., 30.), at(200., 50.), at(130., 65.)] {
+        assert_eq!(pixel(&with, side, x, y), pixel(&without, side, x, y));
+    }
+}
