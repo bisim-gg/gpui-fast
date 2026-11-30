@@ -1,4 +1,4 @@
-# Bisim's changes: right-to-left text and layout
+# Bisim's changes: right-to-left text, layout and fonts
 
 Bisim (بی‌سیم) is a chat app whose first language is Persian. Its fork of
 gpui-fast adds what GPUI lacks for that: bidirectional text (Unicode UAX #9)
@@ -154,6 +154,21 @@ prints Persian test strings, which the console's code page cannot.
   strong character (digits, punctuation) starts where the layout does.
   `TextAlign::Right` is the end of the layout direction and mirrors to the
   left in a right-to-left subtree.
+- **The app's fonts as fallbacks** (`gpui_windows::bisim::app_fonts`, Windows
+  only): DirectWrite draws a character the chosen font lacks in a fallback
+  font, and upstream looks `Font::fallbacks` up among the system's fonts
+  only, so a family the app embedded could never be one. Now a font's
+  fallback is the families in `Font::fallbacks` (the app's fonts first, then
+  the system's), then every other family the app loaded, in the order it
+  loaded them, then the system's. Bisim asks for Inter and gets Persian from
+  its embedded Vazirmatn instead of Segoe UI. It matters for more than the
+  letters' shapes: GPUI centres a line's glyphs on its ascent and descent,
+  which DirectWrite takes from the fonts the line's glyphs come from.
+  Vazirmatn's descent is deep (1100 of 2048 units, for Persian letters), so
+  Latin text drawn in Vazirmatn sat about 0.15 em above the middle of its
+  line; Inter's ascent less its descent is its capital height, so a
+  capital-letter label is centred exactly. While the app has loaded no
+  font, upstream's fallback stays.
 
 ## New public API
 
@@ -204,15 +219,16 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/fast/splice.rs` | `Inherited` holds a `ShapingDirection` set in `enter_gap` from the gap's stack and dropped in `leave_gap` | a nested view built again on its own shapes with the direction around it |
 | `crates/gpui/src/gpui.rs` | `mod bisim;` and `pub use` of `LayoutDirection` and `TextDirection` | module and public types |
 | `crates/gpui/Cargo.toml` | `unicode-bidi` dependency (already a workspace dependency of `gpui_wgpu`) | UAX #9 |
-| `crates/gpui_windows/src/gpui_windows.rs` | `mod bisim;` (tests against DirectWrite only) | tests |
+| `crates/gpui_windows/src/direct_write.rs`, `select_and_cache_font` | one line after the font is found: `bisim::app_fonts::with_app_fallbacks` | the app's fonts as fallbacks |
+| `crates/gpui_windows/src/gpui_windows.rs` | `mod bisim;` | the app's fonts as fallbacks; tests against DirectWrite |
 | `script/check-upstream`, `script/upstream-allowlist` | `bisim/` treated as `fast/`, `bisim` hooks counted apart; an allow-list entry for `styled.rs` | the check reports only the ported pull requests |
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
 
 New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
 `direction.rs`, `line_notes.rs`, `reorder.rs`, `text_direction.rs`,
 `text_hit.rs`, `tests/`),
-`crates/gpui_windows/src/bisim/mod.rs`, `crates/gpui/examples/bisim_rtl.rs`
-and this page.
+`crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`),
+`crates/gpui/examples/bisim_rtl.rs` and this page.
 
 ## When merging gpui-fast or Zed
 
@@ -373,7 +389,10 @@ Not opened: tooltips, `Select`, date pickers, sheets and notifications.
   parentheses, a wrapped Persian paragraph reading from its top row down,
   isolated names and channels in Persian sentences, one line and wrapped at
   every width, the caret inside them, a number after an isolate, tabs in a
-  Persian line, a word moved by a tab keeping its spacing with a ZWNJ).
+  Persian line, a word moved by a tab keeping its spacing with a ZWNJ), and
+  `bisim::app_fonts::tests` (Persian in an app-loaded font after a Latin one,
+  a family named in `Font::fallbacks` first; they read
+  `C:\Windows\Fonts	ahoma.ttf` and the repository's IBM Plex Sans).
   `platform::tests::test_clipboard` uses the desktop's clipboard and can fail
   when something else uses it at the same time.
 - `cargo run --release --example bisim_rtl -p gpui`: a right-to-left chat
