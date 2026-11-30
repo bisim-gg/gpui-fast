@@ -38,6 +38,7 @@ struct Pictures {
     sea: Arc<RenderImage>,
     tiles: Arc<RenderImage>,
     dunes: Arc<RenderImage>,
+    paper: Arc<RenderImage>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -63,9 +64,10 @@ struct Theme {
     card: Hsla,
     code: Hsla,
     hover: Hsla,
-    /// The glass's saturation and brightness.
+    /// The glass's saturation, brightness and lightness ceiling.
     saturation: f32,
     brightness: f32,
+    max_lightness: f32,
 }
 
 impl Theme {
@@ -88,7 +90,8 @@ impl Theme {
                 code: hsla(228. / 360., 0.10, 0.08, 1.),
                 hover: hsla(0., 0., 1., 0.025),
                 saturation: 1.8,
-                brightness: 0.74,
+                brightness: 0.9,
+                max_lightness: 0.38,
             }
         } else {
             Theme {
@@ -109,6 +112,7 @@ impl Theme {
                 hover: hsla(0., 0., 0., 0.025),
                 saturation: 1.7,
                 brightness: 1.08,
+                max_lightness: 1.,
             }
         }
     }
@@ -159,6 +163,15 @@ fn messages() -> Vec<Message> {
                 0x60a5fa,
                 "Today at 09:14",
                 "Took this on the way up to Tochal yesterday.",
+            )
+        },
+        Message {
+            picture: Some(|p| p.paper.clone()),
+            ..message(
+                "Sara",
+                0xf472b6,
+                "Today at 09:14",
+                "And the new sign in page, white as snow:",
             )
         },
         message(
@@ -353,6 +366,7 @@ impl GlassChat {
                 blur: px(0.),
                 saturation: 1.,
                 brightness: 1.,
+                max_lightness: 1.,
                 refraction: 0.,
                 refraction_width: px(0.),
                 rim: 0.,
@@ -362,6 +376,7 @@ impl GlassChat {
             blur: px(blur),
             saturation: self.theme.saturation,
             brightness: self.theme.brightness,
+            max_lightness: self.theme.max_lightness,
             refraction,
             refraction_width: px(width),
             rim,
@@ -983,6 +998,7 @@ impl Pictures {
             sea: picture(sea),
             tiles: picture(tiles),
             dunes: picture(dunes),
+            paper: picture(paper),
         }
     }
 }
@@ -1026,6 +1042,33 @@ fn ridge(x: f32, base: f32, waves: &[(f32, f32, f32)]) -> f32 {
         .iter()
         .map(|(amplitude, frequency, phase)| amplitude * (x * frequency + phase).sin())
         .sum::<f32>()
+}
+
+/// A white page with grey text and a blue button, as a screenshot of a
+/// web page: the brightest thing a chat shows under its glass.
+fn paper(x: f32, y: f32) -> [f32; 3] {
+    let white = hex(0xffffff);
+    if y < 0.05 {
+        return hex(0xf3f4f6);
+    }
+    let line = |top: f32, left: f32, right: f32, height: f32| {
+        y >= top && y < top + height && x >= left && x < right
+    };
+    if line(0.12, 0.30, 0.70, 0.035) {
+        return hex(0x111827);
+    }
+    for (i, right) in [0.66, 0.62, 0.68].iter().enumerate() {
+        if line(0.20 + i as f32 * 0.04, 0.34, *right, 0.014) {
+            return hex(0x9ca3af);
+        }
+    }
+    if line(0.34, 0.30, 0.70, 0.05) && !line(0.343, 0.302, 0.698, 0.044) {
+        return hex(0xd1d5db);
+    }
+    if line(0.42, 0.30, 0.70, 0.05) {
+        return hex(0x2563eb);
+    }
+    white
 }
 
 fn alps(x: f32, y: f32) -> [f32; 3] {
