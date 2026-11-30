@@ -205,29 +205,45 @@ struct Painted {
 
 impl Painted {
     fn new(style: &Style, bounds: Bounds<Pixels>, window: &Window) -> Option<Painted> {
-        let glass = &style.glass;
-        if !cfg!(target_os = "windows") || !glass.is_visible() {
+        if !cfg!(target_os = "windows") {
             return None;
         }
-        let opacity = window.element_opacity();
-        if opacity <= 0. {
+        Painted::of(
+            &style.glass,
+            window.snap_bounds(bounds),
+            window.snapped_content_mask(),
+            window.scale_factor(),
+            style.direction.is_rtl(),
+            window.element_opacity(),
+        )
+    }
+
+    /// The glass of `bounds` within `content_mask`, both snapped to device
+    /// pixels, at `scale` device pixels a pixel.
+    fn of(
+        glass: &Glass,
+        bounds: Bounds<ScaledPixels>,
+        content_mask: ContentMask<ScaledPixels>,
+        scale: f32,
+        rtl: bool,
+        opacity: f32,
+    ) -> Option<Painted> {
+        if !glass.is_visible() || opacity <= 0. {
             return None;
         }
-        let scale = window.scale_factor();
-        let snapped = window.snap_bounds(bounds);
-        let content_mask = window.snapped_content_mask();
-        let visible = snapped.intersect(&content_mask.bounds);
+        let visible = bounds.intersect(&content_mask.bounds);
         if visible.size.width.0 <= 0. || visible.size.height.0 <= 0. {
             return None;
         }
         let sigma = (glass.blur.0 * scale).clamp(0., MAX_SIGMA);
         let refraction = glass.refraction.clamp(0., 1.);
         let refraction_width = if glass.refraction_width > px(0.) {
-            glass.refraction_width.0
+            glass.refraction_width.0 * scale
         } else {
-            (0.35 * bounds.size.width.0.min(bounds.size.height.0)).clamp(4., 20.)
+            let side = bounds.size.width.0.min(bounds.size.height.0);
+            (0.35 * side).clamp(4. * scale, 20. * scale)
         };
-        let refraction_width = (refraction_width * scale).clamp(0., MAX_REFRACTION_WIDTH);
+        let refraction_width = refraction_width.clamp(0., MAX_REFRACTION_WIDTH);
         let reach = (3. * sigma).ceil() + (refraction * refraction_width).ceil() + REACH_MARGIN;
         let region = Bounds::from_corners(
             point(
@@ -241,7 +257,7 @@ impl Painted {
         )
         .intersect(&content_mask.bounds);
         Some(Painted {
-            bounds: snapped,
+            bounds,
             content_mask,
             region,
             sigma,
@@ -250,8 +266,8 @@ impl Painted {
             refraction_width,
             rim: glass.rim.clamp(0., 1.),
             rim_width: RIM_WIDTH * scale,
-            rtl: style.direction.is_rtl(),
-            opacity,
+            rtl,
+            opacity: opacity.min(1.),
         })
     }
 
@@ -271,7 +287,12 @@ impl Painted {
                 CAPTURE_INDEX,
                 0,
                 0,
-                [fixed(self.sigma, LENGTH_SCALE), 0, 0, 0],
+                [
+                    fixed(self.sigma, LENGTH_SCALE),
+                    fixed(self.saturation, FACTOR_SCALE),
+                    0,
+                    0,
+                ],
             ),
         }
     }
@@ -351,16 +372,34 @@ pub(crate) fn composite(
         .insert_primitive(painted.composite(corner_radii));
 }
 
+/// The capture and composite sprites an element with `glass` paints over
+/// `bounds` within `content_mask` (device pixels, snapped), for renderers'
+/// tests; `None` when the glass shows nothing.
+#[doc(hidden)]
+pub fn glass_sprites(
+    glass: &Glass,
+    bounds: Bounds<ScaledPixels>,
+    content_mask: ContentMask<ScaledPixels>,
+    corner_radii: Corners<ScaledPixels>,
+    scale: f32,
+    rtl: bool,
+) -> Option<[PolychromeSprite; 2]> {
+    let painted = Painted::of(glass, bounds, content_mask, scale, rtl, 1.)?;
+    Some([painted.capture(), painted.composite(corner_radii)])
+}
+
 /// What a glass sprite asks the renderer for: see the module documentation.
 #[doc(hidden)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum GlassPass {
-    /// Read the backdrop over `region` and blur it.
+    /// Read the backdrop over `region`, blur it and saturate it.
     Capture {
         /// The region to read, in the target's device pixels.
         region: Bounds<ScaledPixels>,
         /// The blur's standard deviation, in device pixels.
         sigma: f32,
+        /// See [`Glass::saturation`].
+        saturation: f32,
     },
     /// Draw the material.
     Composite(GlassComposite),
@@ -378,7 +417,7 @@ pub struct GlassComposite {
     pub corner_radii: Corners<ScaledPixels>,
     /// The element's opacity: how much the material replaces what is under it.
     pub opacity: f32,
-    /// The blur of the capture it is drawn from.
+    /// The blur and saturation of the capture it is drawn from.
     pub sigma: f32,
     /// See [`Glass::saturation`].
     pub saturation: f32,
@@ -415,6 +454,7 @@ pub fn glass_pass(sprite: &PolychromeSprite) -> Option<GlassPass> {
         return Some(GlassPass::Capture {
             region: sprite.bounds.intersect(&sprite.content_mask.bounds),
             sigma,
+            saturation: factor(tile.bounds.origin.y),
         });
     }
     Some(GlassPass::Composite(GlassComposite {

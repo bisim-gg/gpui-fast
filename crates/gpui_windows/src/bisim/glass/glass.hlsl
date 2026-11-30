@@ -37,6 +37,9 @@ cbuffer GlassParams: register(b4) {
     float4 glass_light;
     // Composite: the viewport's width, height, and its top left in the target.
     float4 glass_viewport;
+    // Composite: 1 to magnify with a cubic B-spline, else bilinear; 1 to
+    // bend red and blue apart. Software adapters (WARP) get neither.
+    float4 glass_quality;
 };
 
 Texture2D<float4> glass_texture: register(t5);
@@ -74,7 +77,10 @@ float4 glass_downsample_fragment(float4 position: SV_Position): SV_Target {
     return sum * 0.125;
 }
 
-// One axis of a Gaussian, each tap a bilinear sample standing for two texels.
+float3 glass_saturate(float3 color, float saturation);
+
+// One axis of a Gaussian, each tap a bilinear sample standing for two texels;
+// the second axis also saturates (glass_material.x), in straight colour.
 float4 glass_blur_fragment(float4 position: SV_Position): SV_Target {
     float2 direction = glass_blur.xy;
     float4 sum = glass_fetch(position.xy) * glass_blur.z;
@@ -87,6 +93,9 @@ float4 glass_blur_fragment(float4 position: SV_Position): SV_Target {
             sum += (glass_fetch(position.xy + direction * tap.z)
                 + glass_fetch(position.xy - direction * tap.z)) * tap.w;
         }
+    }
+    if (abs(glass_material.x - 1.0) > 0.001 && sum.a > 0.0) {
+        sum.rgb = glass_saturate(sum.rgb / sum.a, glass_material.x) * sum.a;
     }
     return sum;
 }
@@ -111,9 +120,14 @@ float4 glass_smooth(float2 p) {
         + g1.y * (g0.x * glass_fetch(float2(h0.x, h1.y)) + g1.x * glass_fetch(float2(h1.x, h1.y)));
 }
 
-// The blurred backdrop under viewport pixel `p`.
+// The blurred backdrop under viewport pixel `p`: a cubic B-spline where it
+// is magnified four times or more, a bilinear tap where less.
 float4 glass_backdrop(float2 p) {
-    return glass_smooth((p - glass_region.xy) * glass_region.w);
+    float2 texel = (p - glass_region.xy) * glass_region.w;
+    if (glass_quality.x > 0.5) {
+        return glass_smooth(texel);
+    }
+    return glass_fetch(texel);
 }
 
 float3 glass_linear_to_oklab(float3 c) {
@@ -239,18 +253,17 @@ GlassFragmentOutput glass_composite_fragment(GlassFragmentInput input) {
     float falloff = (1.0 - into_band) * (1.0 - into_band);
     float bend = glass_material.z * falloff;
     float4 backdrop;
-    if (bend > 0.25) {
+    if (bend > 0.25 && glass_quality.y > 0.5) {
         float4 green = glass_backdrop(p + normal * bend);
-        float red = glass_backdrop(p + normal * bend * 1.08).r;
-        float blue = glass_backdrop(p + normal * bend * 0.92).b;
+        float red = glass_fetch((p + normal * bend * 1.08 - glass_region.xy) * glass_region.w).r;
+        float blue = glass_fetch((p + normal * bend * 0.92 - glass_region.xy) * glass_region.w).b;
         backdrop = float4(red, green.g, blue, green.a);
     } else {
-        backdrop = glass_backdrop(p);
+        backdrop = glass_backdrop(p + normal * bend);
     }
 
     float alpha = backdrop.a;
     float3 color = alpha > 0.0 ? backdrop.rgb / alpha : float3(0.0, 0.0, 0.0);
-    color = glass_saturate(color, glass_material.x);
     color = glass_linear_to_srgb(color);
 
     // The rim: a pixel of light along the edge, brightest where the edge

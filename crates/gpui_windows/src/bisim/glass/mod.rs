@@ -64,6 +64,7 @@ use windows::Win32::{
             DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
             DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
         },
+        Dxgi::{IDXGIAdapter1, IDXGIDevice},
     },
 };
 use windows_core::{Interface, PCSTR};
@@ -97,6 +98,10 @@ pub(crate) struct GlassFrame {
     objects: Option<Objects>,
     /// The shaders did not compile: glass draws nothing (the tint alone).
     unavailable: bool,
+    /// The device is a software adapter (WARP), where every pixel shaded is
+    /// the CPU's: the composite magnifies bilinearly and does not split red
+    /// from blue.
+    software: bool,
     /// The copy of the backdrop, in the target's format family.
     copy: Option<Texture>,
     /// The halves of the backdrop, smallest last.
@@ -147,6 +152,7 @@ struct Captured {
     /// The region read, in the target's pixels: x0, y0, x1, y1.
     region: [u32; 4],
     sigma: f32,
+    saturation: f32,
     shrink: u32,
     result: Texture,
     /// The valid part of `result`.
@@ -167,6 +173,7 @@ struct Params {
     material: [f32; 4],
     light: [f32; 4],
     viewport: [f32; 4],
+    quality: [f32; 4],
 }
 
 /// `fast::frame::draw_scene_masked`'s hook for a batch of glass sprites:
@@ -203,9 +210,11 @@ fn draw(
         }
         for sprite in &scene.polychrome_sprites[range] {
             match gpui::glass_pass(sprite) {
-                Some(GlassPass::Capture { region, sigma }) => {
-                    glass.capture(target, scene, region, sigma)?
-                }
+                Some(GlassPass::Capture {
+                    region,
+                    sigma,
+                    saturation,
+                }) => glass.capture(target, scene, region, sigma, saturation)?,
                 Some(GlassPass::Composite(composite)) => {
                     glass.composite(target, scene, &composite)?
                 }
@@ -438,6 +447,17 @@ fn srgb_family(format: DXGI_FORMAT) -> Option<(DXGI_FORMAT, DXGI_FORMAT)> {
     }
 }
 
+/// Whether `device` runs on a software adapter (WARP).
+fn is_software(device: &ID3D11Device) -> bool {
+    let adapter = device
+        .cast::<IDXGIDevice>()
+        .and_then(|device| unsafe { device.GetAdapter() })
+        .and_then(|adapter| adapter.cast::<IDXGIAdapter1>());
+    adapter
+        .and_then(|adapter| unsafe { adapter.GetDesc1() })
+        .is_ok_and(|desc| crate::fast::occlusion::is_software_adapter(&desc))
+}
+
 fn round_up(value: u32) -> u32 {
     value.div_ceil(SIZE_STEP).max(1) * SIZE_STEP
 }
@@ -449,6 +469,7 @@ impl GlassFrame {
         if self.device.as_ref() != Some(device) {
             *self = GlassFrame {
                 device: Some(device.clone()),
+                software: is_software(device),
                 ..Default::default()
             };
         }
@@ -486,6 +507,7 @@ impl GlassFrame {
         scene: &Scene,
         region: Bounds<ScaledPixels>,
         sigma: f32,
+        saturation: f32,
     ) -> Result<()> {
         let (device, context) = (target.device, target.device_context);
         let saved = Saved::take(context);
@@ -626,6 +648,7 @@ impl GlassFrame {
             }
             let vectors = taps.len().div_ceil(2) as f32;
             params.blur = [1.0, 0.0, centre, vectors];
+            params.material[0] = 1.0;
             pass(
                 context,
                 objects,
@@ -634,7 +657,10 @@ impl GlassFrame {
                 (&source, size),
                 (&across, size),
             )?;
+            // The second axis saturates what it blurred: a few texels of the
+            // shrunk level for each one the composite draws.
             params.blur = [0.0, 1.0, centre, vectors];
+            params.material[0] = saturation;
             pass(
                 context,
                 objects,
@@ -656,6 +682,7 @@ impl GlassFrame {
             scene: scene as *const Scene as usize,
             region: [x0, y0, x1, y1],
             sigma,
+            saturation,
             shrink,
             result,
             size,
@@ -683,6 +710,7 @@ impl GlassFrame {
             let [x0, y0, x1, y1] = captured.region.map(|v| v as f32);
             captured.scene == key
                 && (captured.sigma - glass.sigma).abs() < 0.01
+                && (captured.saturation - glass.saturation).abs() < 0.01
                 && cx0 >= x0 - 1.0
                 && cy0 >= y0 - 1.0
                 && cx1 <= x1 + 1.0
@@ -734,6 +762,12 @@ impl GlassFrame {
             ],
             light: [glass.rim, glass.rim_width, light_x, LIGHT[1]],
             viewport: [viewport.Width, viewport.Height, left, top],
+            quality: [
+                (!self.software && captured.shrink >= 4) as u32 as f32,
+                !self.software as u32 as f32,
+                0.0,
+                0.0,
+            ],
             ..Params::default()
         };
         write_params(context, objects, &params)?;
