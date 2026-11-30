@@ -14,6 +14,7 @@ pub(crate) mod direction;
 pub(crate) mod glass;
 pub(crate) mod line_notes;
 pub(crate) mod reorder;
+pub(crate) mod run_size;
 pub(crate) mod text_direction;
 pub(crate) mod text_hit;
 

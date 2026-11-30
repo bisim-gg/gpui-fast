@@ -1680,6 +1680,11 @@ pub trait PlatformTextSystem: Send + Sync {
     fn glyph_dilation_for_color(&self, _color: Hsla) -> u8 {
         0
     }
+    /// Whether `layout_line` sizes runs of size-adjusted fonts (`crate::bisim::run_size`).
+    #[doc(hidden)]
+    fn bisim_sizes_runs(&self) -> bool {
+        false
+    }
 }
 
 #[expect(missing_docs)]

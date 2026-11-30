@@ -4,5 +4,6 @@ mod deferred;
 mod direction;
 mod glass;
 mod reorder;
+mod run_size;
 mod text_direction;
 mod text_hit;

@@ -128,6 +128,8 @@ pub use bisim::glass::{Glass, GlassRefinement, GlassStyled};
 pub use bisim::glass::{
     GLASS_TEXTURE_BASE, GlassComposite, GlassPass, glass_pass, glass_sprites, is_glass_texture,
 };
+#[doc(hidden)]
+pub use bisim::run_size::sized_face as bisim_sized_face;
 pub use bisim::text_direction::TextDirection;
 pub use color::*;
 pub use element::*;

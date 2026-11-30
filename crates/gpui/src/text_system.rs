@@ -253,7 +253,7 @@ impl TextSystem {
         let (sender, receiver) = async_channel::bounded(MAX_REPORTED_MISSING_GLYPHS);
         let missing_glyph_generation = Arc::<AtomicUsize>::default();
         TextSystem {
-            platform_text_system,
+            platform_text_system: crate::bisim::run_size::SizedFonts::wrap(platform_text_system),
             font_metrics: RwLock::default(),
             raster_bounds: RwLock::default(),
             font_ids_by_font: RwLock::default(),

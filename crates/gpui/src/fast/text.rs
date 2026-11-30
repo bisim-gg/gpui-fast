@@ -225,6 +225,8 @@ fn measure_inputs(
             .line_height
             .to_pixels(font_size.into(), window.rem_size()),
     );
+    let line_height =
+        crate::bisim::run_size::line_height(line_height, &text_style, font_size, &runs, window);
     TextMeasureInputs {
         text,
         runs,
