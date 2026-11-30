@@ -581,16 +581,33 @@ impl CaretStops {
         if range.start >= range.end {
             return ranges;
         }
-        for adjacent in self.by_x.windows(2) {
-            let left = adjacent[0];
-            let right = adjacent[1];
-            if left.x == right.x {
+        // The stops at each x, left to right. Where runs meet, several
+        // boundaries share an x: the character between two x positions is
+        // bounded by the pair one character apart, as in `index_for_x`
+        // (pairing any two took in the space beside a word of the other
+        // direction).
+        let mut groups = SmallVec::<[&[IndexPosition]; 32]>::new();
+        let mut rest = self.by_x.as_slice();
+        while let Some(first) = rest.first() {
+            let len = rest.iter().take_while(|stop| stop.x == first.x).count();
+            groups.push(&rest[..len]);
+            rest = &rest[len..];
+        }
+        for adjacent in groups.windows(2) {
+            let (left, right) = (adjacent[0], adjacent[1]);
+            let Some((start, end)) = left
+                .iter()
+                .flat_map(|a| {
+                    right
+                        .iter()
+                        .map(move |b| (a.index.min(b.index), a.index.max(b.index)))
+                })
+                .min_by_key(|(start, end)| (end - start, *start))
+            else {
                 continue;
-            }
-            let logical_start = left.index.min(right.index);
-            let logical_end = left.index.max(right.index);
-            if logical_start < range.end && range.start < logical_end {
-                push_x_range(&mut ranges, left.x, right.x);
+            };
+            if start < range.end && range.start < end {
+                push_x_range(&mut ranges, left[0].x, right[0].x);
             }
         }
         ranges
