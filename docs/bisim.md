@@ -370,7 +370,10 @@ Not opened: tooltips, `Select`, date pickers, sheets and notifications.
 - `cargo test -p gpui_windows --lib`: #67281's tests, and `bisim::tests`
   against DirectWrite itself (a Persian paragraph's base direction, the
   embeddings taking no room and forcing either direction, mirrored
-  parentheses, a wrapped Persian paragraph reading from its top row down).
+  parentheses, a wrapped Persian paragraph reading from its top row down,
+  isolated names and channels in Persian sentences, one line and wrapped at
+  every width, the caret inside them, a number after an isolate, tabs in a
+  Persian line, a word moved by a tab keeping its spacing with a ZWNJ).
   `platform::tests::test_clipboard` uses the desktop's clipboard and can fail
   when something else uses it at the same time.
 - `cargo run --release --example bisim_rtl -p gpui`: a right-to-left chat

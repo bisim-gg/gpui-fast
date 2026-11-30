@@ -332,6 +332,61 @@ mod tests {
         Ok(())
     }
 
+    /// A Persian paragraph with an isolated name, wrapped at every width
+    /// from one that breaks inside the name to one that fits it whole: the
+    /// rows read from the top down, and wherever the "@" and the "B" share a
+    /// row, the "@" is in front of the name.
+    #[test]
+    fn a_wrapped_paragraph_keeps_an_isolated_name_in_order() -> Result<()> {
+        let (_, text_system) = text_systems()?;
+        let text = "این پیام از \u{2068}@Banana Tester\u{2069} برای شما آمد";
+        let at = text.find('@').unwrap();
+        let tester = text.find("Tester").unwrap();
+        let mut broke_inside_the_name = false;
+        for width in (40..=260).step_by(10) {
+            let lines = text_system.shape_text(
+                SharedString::new(text),
+                px(16.),
+                &[run(text)],
+                Some(px(width as f32)),
+                None,
+            )?;
+            let line = &lines[0];
+            let layout = &line.unwrapped_layout;
+            let mut rows: Vec<Vec<(f32, usize)>> = vec![Vec::new()];
+            let mut boundaries = line.wrap_boundaries.iter().peekable();
+            for (run_ix, run) in layout.runs.iter().enumerate() {
+                for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
+                    if boundaries.peek().is_some_and(|boundary| {
+                        boundary.run_ix == run_ix && boundary.glyph_ix == glyph_ix
+                    }) {
+                        boundaries.next();
+                        rows.push(Vec::new());
+                    }
+                    rows.last_mut().unwrap().push((glyph.position.x.as_f32(), glyph.index));
+                }
+            }
+            for pair in rows.windows(2) {
+                let above = pair[0].iter().map(|(_, index)| *index).max().unwrap();
+                let below = pair[1].iter().map(|(_, index)| *index).min().unwrap();
+                assert!(above < below, "width {width}: rows out of order");
+            }
+            for row in &mut rows {
+                row.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+                let shown = row
+                    .iter()
+                    .map(|(_, index)| *index)
+                    .collect::<Vec<_>>();
+                if let Some(ix) = shown.iter().position(|index| *index == at) {
+                    assert_eq!(shown.get(ix + 1), Some(&(at + 1)), "width {width}: {shown:?}");
+                    broke_inside_the_name |= !shown.contains(&tester);
+                }
+            }
+        }
+        assert!(broke_inside_the_name, "no width broke the name in two");
+        Ok(())
+    }
+
     /// What an isolate does that an embedding does not: from outside it is a
     /// neutral, so a number after it stays in the sentence around it rather
     /// than joining the name.
