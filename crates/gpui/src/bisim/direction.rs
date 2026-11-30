@@ -236,6 +236,27 @@ pub(crate) fn mirror_anchored(anchored: &mut Anchored, window: &Window) {
     }
 }
 
+/// Where an `anchored` element moves its children: `offset` is upstream's,
+/// from the element's own origin. Upstream takes the children to be laid out
+/// from the element's left edge, where a child at `left_0()` is; in a
+/// right-to-left subtree they are laid out from its right edge, their insets
+/// mirrored. The element's own node is as wide as its children in flow, so
+/// that is the same place for them, but a child positioned absolutely, wider
+/// than the node, is not: GPUI Kit's dialog and sheet hosts, the size of the
+/// window in a node of no width, landed their own width left of the window.
+/// Measured from the right edge, a child lands where the placement says.
+pub(crate) fn anchored_offset(
+    offset: crate::Point<crate::Pixels>,
+    node: crate::Bounds<crate::Pixels>,
+    children: crate::Bounds<crate::Pixels>,
+    window: &Window,
+) -> crate::Point<crate::Pixels> {
+    if !current(window).is_rtl() {
+        return offset;
+    }
+    point(offset.x + children.size.width - node.size.width, offset.y)
+}
+
 /// The corner across the vertical axis from `anchor`.
 pub(crate) fn mirror_anchor(anchor: Anchor) -> Anchor {
     match anchor {

@@ -1,3 +1,4 @@
+mod anchored;
 mod bidi;
 mod deferred;
 mod direction;

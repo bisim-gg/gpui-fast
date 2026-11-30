@@ -288,6 +288,8 @@ impl Element for Anchored {
         }
 
         let offset = desired.origin - bounds.origin;
+        let offset =
+            crate::bisim::direction::anchored_offset(offset, bounds, children_bounds, window);
         let offset = point(offset.x.round(), offset.y.round());
 
         window.with_element_offset(offset, |window| {
