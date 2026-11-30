@@ -1,10 +1,12 @@
-# Bisim's changes: right-to-left text, layout and fonts
+# Bisim's changes: right-to-left text, layout and fonts, and glass
 
 Bisim (بی‌سیم) is a chat app whose first language is Persian. Its fork of
 gpui-fast adds what GPUI lacks for that: bidirectional text (Unicode UAX #9)
 and right-to-left layout. This page lists every file of gpui-fast that the
 fork changes and why, so that merging gpui-fast (and through it Zed) knows
-where the conflicts will be. It follows gpui-fast's own rule for `fast/`
+where the conflicts will be. It also adds a glass material, an element's
+background showing what is painted behind it blurred, as iOS draws its
+controls ("Liquid Glass"); see [Glass](#glass). It follows gpui-fast's own rule for `fast/`
 (`docs/upstream-sync.md`): Bisim's code lives in `crates/<crate>/src/bisim/`,
 one file per topic, and files we share with upstream only call into it,
 naming it by its full path (`crate::bisim::bidi::...`).
@@ -181,6 +183,16 @@ prints Persian test strings, which the console's code page cannot.
 
 All of it exported from `gpui.rs` or defined in `bisim/`:
 
+- Glass (`bisim::glass`): `gpui::Glass` (`blur`, `saturation`,
+  `brightness`, `refraction`, `refraction_width`, `rim`; `Glass::regular`,
+  `Glass::clear`, `Glass::is_visible`) and its `GlassRefinement`,
+  `Style::glass` and `StyleRefinement::glass`, and the `gpui::GlassStyled`
+  trait, implemented for every `Styled`: `backdrop_blur`,
+  `backdrop_saturation`, `backdrop_brightness`, `glass_refraction`,
+  `glass_refraction_width`, `glass_rim` and `glass`. Hidden from the docs,
+  for renderer crates: `GLASS_TEXTURE_BASE`, `GlassPass`, `GlassComposite`,
+  `glass_pass`, `glass_sprites` and `is_glass_texture`.
+
 - `gpui::LayoutDirection { Ltr, Rtl }`, `gpui::TextDirection { Auto, Ltr, Rtl }`.
 - `Window::set_layout_direction`, `Window::layout_direction`.
 - `Styled::rtl`, `Styled::ltr`, `Styled::text_direction`.
@@ -228,14 +240,22 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/Cargo.toml` | `unicode-bidi` dependency (already a workspace dependency of `gpui_wgpu`) | UAX #9 |
 | `crates/gpui_windows/src/direct_write.rs`, `select_and_cache_font` | one line after the font is found: `bisim::app_fonts::with_app_fallbacks` | the app's fonts as fallbacks |
 | `crates/gpui_windows/src/gpui_windows.rs` | `mod bisim;` | the app's fonts as fallbacks; tests against DirectWrite |
+| `crates/gpui/src/style.rs`, glass | `Style::glass` (`#[refineable]`, a `bisim::glass::Glass`) and its default; `GlassRefinement` in the import list (the `Refineable` derive names a field's refinement by the last segment of its type's path, so it has to be in scope); `Style::paint` calls `bisim::glass::capture` before `paint_drop_shadows` and `bisim::glass::composite` after it | glass, read before the element's own shadow and drawn under its background |
+| `crates/gpui/src/gpui.rs`, glass | `pub use` of `bisim::glass`'s public types and, `#[doc(hidden)]`, of what renderers read | public API |
+| `crates/gpui_windows/src/fast/frame.rs` | `FrameState::bisim_glass` (`bisim::glass::GlassFrame`); the opaque pre-pass draws as many quads as `bisim::glass::opaque_quads` says; `draw_scene_masked` hands each batch to `bisim::glass::draw_batch` first | glass drawn in paint order; no opaque rectangle above a glass in its backdrop |
+| `crates/gpui_windows/src/fast/rounded_clip.rs` | `restore_globals` puts back whether the quad pass draws opaque rectangles from `bisim::glass::draws_opaque` instead of `false` | a rounded clip group in a scene with glass |
+| `crates/gpui_windows/src/fast/occlusion.rs` | `Occlusion::of` takes its occluders from `bisim::glass::occluders` | overdraw culling keeps what glass reads |
+| `crates/gpui_windows/src/fast/partial.rs` | `Partial::frame` passes the plan through `bisim::glass::widen`; `tidy` and `MAX_DAMAGE` are `pub(crate)` for it | partial redraw draws a glass again when anything under it changes |
 | `script/check-upstream`, `script/upstream-allowlist` | `bisim/` treated as `fast/`, `bisim` hooks counted apart; an allow-list entry for `styled.rs` | the check reports only the ported pull requests |
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
 
 New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
-`direction.rs`, `line_notes.rs`, `reorder.rs`, `text_direction.rs`,
+`direction.rs`, `glass.rs`, `line_notes.rs`, `reorder.rs`, `text_direction.rs`,
 `text_hit.rs`, `tests/`),
-`crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`),
-`crates/gpui/examples/bisim_rtl.rs` and this page.
+`crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `glass/mod.rs`,
+`glass/glass.hlsl`, `glass/tests.rs`),
+`crates/gpui/examples/bisim_rtl.rs`, `crates/gpui/examples/bisim_glass.rs`
+and this page. No crate was added for glass.
 
 ## When merging gpui-fast or Zed
 
@@ -259,6 +279,19 @@ New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
   now come from `bisim::text_hit` and follow the caret stops; text that does
   not still goes through fast's own stretches, shifted by the row's
   alignment, so port upstream's changes there as before.
+
+- `style.rs`, `Style::paint`: the glass hooks sit on either side of
+  `paint_drop_shadows`. If upstream moves the shadows, keep the capture
+  before them and the composite between them and the background.
+- `fast/frame.rs`, `draw_scene_masked`: if gpui-fast changes the opaque
+  pre-pass, or adds a pass that draws before the batches, it must not draw
+  anything over a glass before the glass reads its backdrop
+  (`bisim::glass::opaque_quads` stops the pre-pass at the first glass). A new
+  batch kind needs nothing, nor does a new render target: glass reads
+  whichever target is bound.
+- If upstream ever adds a backdrop filter of its own (Zed's closed drafts
+  #63773 to #63780 tried, as offscreen effect layers), compare it with
+  `bisim::glass` before keeping both.
 
 ## GPUI Kit
 
@@ -372,6 +405,176 @@ through Win32 `SendInput`:
 
 Not opened: tooltips, `Select`, date pickers, sheets and notifications.
 
+## Glass
+
+An element's background can show what is painted behind it, blurred,
+saturated, brightened or darkened, bent outward near its rounded edge, and
+lit by a one pixel rim brighter where the edge faces the light (from the
+top and the start side: the right in a right-to-left layout). The element's
+own background is the tint over it, and the material fades with the
+element's opacity. As with CSS `backdrop-filter`, "behind" means paint
+order: everything painted before the element, and nothing after it.
+
+```rust
+use gpui::{Glass, GlassStyled as _};
+
+div()
+    .rounded(px(12.))
+    .backdrop_blur(px(18.))        // the Gaussian's standard deviation, as CSS takes it
+    .backdrop_saturation(1.8)      // chroma scaled in Oklab, hues kept
+    .backdrop_brightness(0.8)      // as CSS brightness(): darkens without greying
+    .glass_refraction(0.3)         // 0 flat (frosted), 1 strong bending at the edge
+    .glass_rim(0.5)                // the lit rim
+    .bg(hsla(0., 0., 0.1, 0.3))    // the tint, over the material
+    .hover(|s| s.backdrop_blur(px(24.))); // each part refines on its own
+
+div().glass(Glass::regular());     // or Glass::clear() for small controls
+```
+
+GPUI Kit's `popover_style` (`gpui-kit/crates/component/src/styled.rs`), the
+surface every Kit popup shares, can take it the same way: `GlassStyled` is
+implemented for every `Styled`, so `self.bg(..).backdrop_blur(..)` works
+there once `gpui::GlassStyled` is in scope.
+
+Zed has no backdrop filter. Its closest work, the closed drafts #63773 to
+#63780 (effect layers: an element drawn into its own texture with filters,
+including `backdrop_blur`), adds batch kinds to every renderer, was never
+run on Windows, and depends on unrelated stacked work, so it was not
+ported. gpui-fast has none either (only Windows 11's acrylic behind a
+whole window, `fast::backdrop`).
+
+### How it is drawn
+
+`Style::paint` paints two polychrome sprites whose texture ids lie in a
+range no atlas allocates (`GLASS_TEXTURE_BASE`, `0xF800_0000`), the way
+scroll layer tiles and rounded clips travel: a *capture* before the
+element's drop shadows, whose bounds are the region the glass reads (its
+bounds grown by three standard deviations, the bending and two pixels,
+within its content mask), and a *composite* after them: the element's
+bounds, mask and radii, with the material in the sprite's tile fields. The
+bounds tree orders the capture past everything painted before it over that
+region and before everything painted after it there, so drawing the scene
+in order reads the right backdrop. Being plain sprites, both come through
+what the scene does to primitives (views replayed, layers translating and
+clipping them, rounded clips moving them into a scene of their own)
+unchanged. Only Windows paints them; elsewhere glass is its tint alone.
+
+On Direct3D 11 (`gpui_windows::bisim::glass`) a capture copies its region
+out of the render target bound at that moment, through an sRGB view so it
+is filtered in linear light; shrinks it by halves with the dual Kawase
+downsample until the Gaussian left is two to four texels wide (the region
+is aligned to that factor in the target's pixels, so still content under a
+moving glass, or moving content under a still one, is filtered the same way
+on every frame); blurs that level along each axis in half floats, mirroring
+at the region's edge (no dark fringe at the window's edge); and saturates
+the result there, a few texels for each pixel drawn. The composite
+magnifies it with a cubic B-spline, bends it near the edge (red a little
+more than blue), encodes it to sRGB, applies the brightness, lights the rim
+and a soft sheen inside the lit edge, dithers it against banding, and
+replaces what is under its rounded bounds and rounded clips by its coverage
+with dual source blending, so the element's own shadow, painted between the
+two, does not show through it. The shaders are compiled at run time from
+`glass.hlsl` and the rounded clip coverage at the head of the renderer's
+own generated source, on a thread of their own as soon as a renderer is
+made (about a tenth of a second, once per process); a compile failure is
+logged and glass is drawn as its tint.
+
+### What else had to change, and the fallbacks
+
+Each of these assumed that a pixel depends only on what covers it.
+
+- **The opaque pre-pass** (`fast::frame`) draws every opaque rectangle
+  before any batch, so one painted over a glass would already be in its
+  backdrop. With glass in a scene the pre-pass draws only the quads below
+  the first glass (by draw order, a rounded clip group holding one
+  included) and the globals tell the quad pass to draw the opaque
+  rectangles past them, as rounded clip content and layer tiles already do.
+  Test: `an_opaque_rectangle_painted_after_glass_stays_out_of_it`.
+- **Overdraw culling** (`fast::occlusion`, software adapters) takes its
+  occluders only from below the first glass, so a rectangle above a glass
+  culls nothing the glass reads. `fast::opaque_tiles` only feeds it, and
+  glass sprites are never occluders (a capture has opacity 0, a composite's
+  texture is unknown to the atlas). Test:
+  `overdraw_culling_keeps_what_glass_reads`.
+- **Partial redraw** (`fast::partial`, software adapters): when the damage
+  or the scroll copy touches a glass's region, the whole region is damage,
+  drawn again in paint order before the glass reads it, and so on until no
+  more glass is reached; too much damage draws the frame whole, as before.
+  A capture whose region misses the damage rectangle being drawn is
+  skipped. Tests: `partial_redraw_with_glass_equals_whole_drawing` (byte for
+  byte against drawing whole, with content changing near two glass bars
+  and scrolling under them) and the cases of `widen`.
+- **Scroll layers** (`fast::layers`): glass over a layer reads its
+  composited tiles like any content (test:
+  `glass_over_layer_tiles_equals_glass_over_direct_drawing`). Glass inside
+  a layer's content keeps the container off its layer from the next frame
+  on, as an anchored element does
+  (`fast::layers::invalidate::note_uncarried`), so it is drawn on today's
+  path. On the one frame it is painted into tiles (the promotion, and a
+  retry 8 to 256 frames later, both only while scrolling) the glass reads
+  that tile alone: the layer's baked background and the content in the
+  tile. Test: `glass_inside_a_scroll_layer_keeps_the_container_off_its_layer`.
+  So a glass hover toolbar inside a message list keeps the list off its
+  layer while it shows.
+- **Retained scenes and views**: nothing to do. The sprites are replayed
+  like any other, and a GPU draws the frame whole every time one is drawn,
+  so a still header reads the messages scrolling under it on every frame.
+- **Composition surfaces** (`fast::composition`): a glass on an overlay
+  surface reads that surface only, the target bound; what other surfaces
+  (a web view) show under it is not in its blur. The blending keeps the
+  target's alpha (premultiplied), so translucent targets stay right.
+- **Rounded clips**: the composite is clipped by the clip stack as every
+  fragment is, and the region by the content mask, so it never reads past
+  the clip.
+- **Device recovery, resize, scale factor**: the glass objects are made
+  again for a new device (test: `glass_follows_a_new_device`); nothing is
+  the window's size, and regions and parameters come from each frame's
+  device pixels.
+- **Tint only**: on platforms other than Windows; while a graphics debugger
+  captures the frame (upstream's labelled loop skips glass sprites); on a
+  target that is not 8-bit RGBA or BGRA; when the shaders fail to compile.
+- **Software adapters** (WARP) draw glass with a cheaper composite:
+  bilinear magnification, no red and blue split.
+
+### Cost
+
+Measured on the machine this was written on: Intel Core i9-12900K, NVIDIA
+GeForce RTX 3080 Ti (the adapter the app runs on; the machine also has an
+Intel UHD 770), a 140 Hz display, Windows 10 19045.
+
+- `glass_cost` (`cargo test --release -p gpui_windows --lib glass_cost --
+  --ignored --nocapture`): a 1440 by 900 frame of content under a full
+  width glass header and a glass message box (`Glass::regular`), drawn
+  whole. GPU time (timestamp queries): about 0.07 to 0.1 ms a frame with
+  glass, against 0.015 to 0.04 ms with tints alone. On WARP (the CPU
+  rasterizing, all 24 threads): about 4.5 ms against 0.6 ms.
+- `bisim_glass` scrolling by itself at 1200 px/s (`BISIM_GLASS_AUTOSCROLL`,
+  its window 980 by 760): every frame at the display's 7.14 ms with glass
+  and without, p99 about 10 ms in both; the process used 12 to 16 % of one
+  core with glass and 12 to 17 % without (the same within the noise), and
+  3 to 7 MB more memory with glass.
+
+Nothing is cached between frames: every frame drawn reads and blurs the
+backdrop again. What would keep it cheaper where it matters (software
+adapters, large bars): caching the blurred backdrop while nothing under a
+glass changes (partial redraw's damage already says when), a larger shrink
+factor or less blur on large bars, or glass on floating surfaces only. An
+app may also turn glass off on a software adapter
+(`Window::gpu_specs().is_software_emulated`).
+
+### Known gaps of glass
+
+- Dark glass over bright content goes brown, as tinted glass does; iOS
+  adapts its tint to the content under it, which this does not.
+- While an element fades (opacity below 1) its own drop shadow shows
+  through the material in proportion.
+- Glass reads what this window paints, never the desktop behind it (that
+  is `WindowBackgroundAppearance::Blurred`).
+- No glass on a transformed (rotated, scaled) element: sprites have no
+  transformation.
+- The light's direction is fixed: from the top and the start side, 30
+  degrees from straight up.
+
 ## Tests
 
 - `cargo test -p gpui --features test-support --lib bisim`: caret stops,
@@ -404,6 +607,20 @@ Not opened: tooltips, `Select`, date pickers, sheets and notifications.
   `C:\Windows\Fonts	ahoma.ttf` and the repository's IBM Plex Sans).
   `platform::tests::test_clipboard` uses the desktop's clipboard and can fail
   when something else uses it at the same time.
+- Glass, `cargo test -p gpui --features test-support --lib bisim::tests::glass`:
+  hover refinements keep the other parts, the sprites carry the material,
+  the capture comes before the shadow and the composite between it and the
+  background, a right-to-left element, opacity, and glass inside a scroll
+  layer. `cargo test -p gpui_windows --lib bisim::glass`: pixel tests on
+  Direct3D 11 (or WARP) through the depth buffer and the opaque pre-pass,
+  listed under [Glass](#glass), and partial redraw's `widen`.
+- `cargo run --release --example bisim_glass -p gpui`: a chat channel
+  scrolling edge to edge under a glass header and a glass message box,
+  with a glass hover toolbar, a right-to-left typing indicator, a glass
+  menu (right click a message) and a glass dialog over the dimmed window,
+  dark and light. Its header switches the theme, opens the dialog and turns
+  glass off; `BISIM_GLASS_THEME`, `BISIM_GLASS_SCENE`, `BISIM_GLASS_OFF`,
+  `BISIM_GLASS_SCROLL` and `BISIM_GLASS_AUTOSCROLL` set where it starts.
 - `cargo run --release --example bisim_rtl -p gpui`: a right-to-left chat
   window. `BISIM_RTL_DIRECTION=ltr` starts it left to right, and
   `BISIM_RTL_TOGGLE_AFTER_MS=<ms>` switches it once at run time. Clicking a
