@@ -61,6 +61,9 @@ struct Registry {
     /// The families [`Font::size_adjust`] made: each names a family at a
     /// scale.
     families: FxHashMap<SharedString, (SharedString, f32)>,
+    /// The family made for a family at a scale, so an app sizing its runs
+    /// on every frame finds it without making its name again.
+    aliases: FxHashMap<(SharedString, u32), SharedString>,
 }
 
 static REGISTRY: LazyLock<RwLock<Registry>> = LazyLock::new(RwLock::default);
@@ -92,7 +95,8 @@ impl Font {
         if !scale.is_finite() {
             return self;
         }
-        let (family, scale) = match REGISTRY.read().families.get(&self.family) {
+        let registry = REGISTRY.read();
+        let (family, scale) = match registry.families.get(&self.family) {
             Some((family, own)) => (family.clone(), own * scale),
             None => (self.family.clone(), scale),
         };
@@ -101,12 +105,18 @@ impl Font {
             self.family = family;
             return self;
         }
-        let alias = SharedString::from(format!("{family} \u{d7}{scale}"));
-        REGISTRY
-            .write()
+        let key = (family, scale.to_bits());
+        if let Some(alias) = registry.aliases.get(&key) {
+            self.family = alias.clone();
+            return self;
+        }
+        drop(registry);
+        let alias = SharedString::from(format!("{} \u{d7}{scale}", key.0));
+        let mut registry = REGISTRY.write();
+        registry
             .families
-            .entry(alias.clone())
-            .or_insert((family, scale));
+            .insert(alias.clone(), (key.0.clone(), scale));
+        registry.aliases.insert(key, alias.clone());
         LARGEST.fetch_max(scale.to_bits(), Ordering::Relaxed);
         self.family = alias;
         self
