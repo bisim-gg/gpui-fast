@@ -4373,6 +4373,7 @@ impl Window {
                         deferred_draw.prepaint_range.clone(),
                     )
                 };
+                let _bisim_direction = crate::bisim::text_direction::ShapingDirection::follow(self);
                 self.next_frame.dispatch_tree.set_active_node(parent_node);
 
                 let prepaint_start = self.prepaint_index();
@@ -4427,6 +4428,8 @@ impl Window {
             let deferred_draw = &mut deferred_draws[deferred_draw_ix];
             self.element_id_stack
                 .clone_from(&deferred_draw.element_id_stack);
+            let _bisim_direction =
+                crate::bisim::direction::enter_deferred_paint(self, &deferred_draw.text_style_stack);
             self.next_frame
                 .dispatch_tree
                 .set_active_node(deferred_draw.parent_node);
@@ -4455,6 +4458,7 @@ impl Window {
         }
         self.next_frame.deferred_draws = deferred_draws;
         self.element_id_stack.clear();
+        crate::bisim::direction::leave_deferred_paint(self);
     }
 
     fn deferred_draw_traversal_order(&mut self) -> SmallVec<[usize; 8]> {

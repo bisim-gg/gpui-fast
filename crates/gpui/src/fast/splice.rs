@@ -258,6 +258,7 @@ struct Inherited {
     rem_size_override_stack: SmallVec<[Pixels; 8]>,
     element_opacity: f32,
     composition_surface: crate::fast::composition::GapSurface,
+    _bisim_direction: crate::bisim::text_direction::ShapingDirection,
 }
 
 impl Window {
@@ -295,6 +296,7 @@ impl Window {
                 SmallVec::from_slice(&[rebuild.rem_size]),
             ),
             element_opacity: mem::replace(&mut self.element_opacity, opacity),
+            _bisim_direction: crate::bisim::text_direction::ShapingDirection::follow(self),
         }
     }
 

@@ -14,8 +14,10 @@
 //! Text glyphs and images are never mirrored. Direction is inherited like
 //! CSS `direction`: it rides in the text style (`TextStyle::direction`), so
 //! everything that saves and restores the text style stack (deferred draws,
-//! retained views, splices) carries it too. `None` there means the window's
-//! direction, [`Window::set_layout_direction`].
+//! retained views, splices) carries it too. Upstream puts a deferred draw's
+//! stack back for its prepaint only; [`enter_deferred_paint`] does for its
+//! paint too, where styles are computed and mirrored again. `None` there
+//! means the window's direction, [`Window::set_layout_direction`].
 
 use crate::{Anchor, Anchored, Corners, Edges, Style, Styled, TextAlign, Window, point};
 use schemars::JsonSchema;
@@ -78,6 +80,25 @@ pub(crate) fn current(window: &Window) -> LayoutDirection {
     crate::fast::text_style::text_style(window)
         .direction
         .unwrap_or(window_direction)
+}
+
+/// Puts back the text style stack a deferred draw was deferred under, as its
+/// prepaint does, for its paint: an element computes its style again as it
+/// paints, mirrored by the direction then in effect, and text aligns by it.
+/// Lines shaped while painting take that stack's text direction until the
+/// guard is dropped.
+pub(crate) fn enter_deferred_paint(
+    window: &mut Window,
+    stack: &crate::fast::text_style::TextStyleStack,
+) -> crate::bisim::text_direction::ShapingDirection {
+    window.text_style_stack.clone_from(stack);
+    crate::bisim::text_direction::ShapingDirection::follow(window)
+}
+
+/// Empties the text style stack once the deferred draws are painted, as
+/// their prepaint does.
+pub(crate) fn leave_deferred_paint(window: &mut Window) {
+    window.text_style_stack.clear();
 }
 
 /// Sets the direction of an element and its children, for [`Styled::rtl`]

@@ -110,8 +110,16 @@ prints Persian test strings, which the console's code page cannot.
   placed at a point anchors to the mirrored corner, and one placed where it is
   laid out keeps its anchor, since its layout is mirrored already. Direction is
   inherited like CSS `direction`: it rides in the text style, so deferred
-  draws, retained views and splices carry it with no change of their own, and
-  changing the window's direction redraws the window. `.ltr()` keeps a subtree
+  draws, retained views and splices carry it, and changing the window's
+  direction redraws the window. Upstream puts a deferred draw's text style
+  stack back for its prepaint only; this branch does for its paint too
+  (`bisim::direction::enter_deferred_paint`), where an element computes and
+  mirrors its style again and text aligns. Wherever the window puts back a
+  stack it saved (a deferred draw, a nested view built again on its own),
+  lines are shaped with that stack's text direction
+  (`ShapingDirection::follow`), so a Persian menu or popover lays out right
+  to left whether its direction was set on the window or on an element
+  around the `deferred` one. `.ltr()` keeps a subtree
   (media controls, a waveform) left to right in a right-to-left window. Glyphs
   and images are never mirrored.
 - **Alignment** (`bisim::direction::line_align`): `TextAlign::Left`, the
@@ -169,7 +177,8 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/fast/layout.rs` | `layout_fingerprint` hashes the direction (`bisim::direction::hash_direction`) | retained layout nodes see a direction change |
 | `crates/gpui/src/fast/text.rs` | `measure_text` shapes under the measured style's `text_direction` (`bisim::text_direction::ShapingDirection`); `shapes_as` compares it (`shapes_alike`); `prepaint_text` notes the alignment (`bisim::text_hit::note_alignment`) | forced direction; hit testing |
 | `crates/gpui/src/fast/interactive_text.rs` | `insert_clickable_hitboxes` lays its stretches through `bisim::text_hit::clickable_stretches` | the hand shows over a link where it is painted |
-| `crates/gpui/src/window.rs` | `Window::bisim_direction` field (`bisim::direction::WindowDirection`) and its initial value; `with_text_style` shapes under the refinement's `text_direction` while it is pushed | the window's direction, and whether any element set one (until one does, the direction is read without resolving the text style, so a window that never mirrors pays nothing); forced direction for elements that shape themselves |
+| `crates/gpui/src/window.rs` | `Window::bisim_direction` field (`bisim::direction::WindowDirection`) and its initial value; `with_text_style` shapes under the refinement's `text_direction` while it is pushed; a deferred draw's prepaint shapes under its stack's (`ShapingDirection::follow`), and its paint puts its stack back (`bisim::direction::enter_deferred_paint`, emptied after by `leave_deferred_paint`) | the window's direction, and whether any element set one (until one does, the direction is read without resolving the text style, so a window that never mirrors pays nothing); forced direction for elements that shape themselves; direction inside popovers and menus |
+| `crates/gpui/src/fast/splice.rs` | `Inherited` holds a `ShapingDirection` set in `enter_gap` from the gap's stack and dropped in `leave_gap` | a nested view built again on its own shapes with the direction around it |
 | `crates/gpui/src/gpui.rs` | `mod bisim;` and `pub use` of `LayoutDirection` and `TextDirection` | module and public types |
 | `crates/gpui/Cargo.toml` | `unicode-bidi` dependency (already a workspace dependency of `gpui_wgpu`) | UAX #9 |
 | `crates/gpui_windows/src/gpui_windows.rs` | `mod bisim;` (tests against DirectWrite only) | tests |
@@ -257,7 +266,9 @@ window were not seen: the wheel could not be driven from a script here.
   stops and wrapping with a forced base), caret stops kept per line, and hit
   testing (a click on a Persian link in a wide and in a wrapped
   right-aligned paragraph; a click and the hand on a link in right-aligned
-  text in a window). Most of the caret and split tests are #57239's and
+  text in a window), and the direction set around a `deferred` element and
+  around a nested view built again on its own, as both are prepainted and
+  painted (`tests/deferred.rs`). Most of the caret and split tests are #57239's and
   #57240's, adapted. Note that `cargo test -p gpui --lib` without
   `--features test-support` does not compile on gpui-fast itself
   (`scene.rs` tests use `HitboxId::placeholder`, which is behind that
@@ -293,10 +304,10 @@ window were not seen: the wheel could not be driven from a script here.
   `canvas().ml_2()` does not mirror. GPUI Kit's positioner places popovers
   from its own global direction, not this branch's (see GPUI Kit above).
 - A forced `text_direction` reaches an element that shapes text itself (an
-  input) through `Window::with_text_style`; inside a deferred draw (a
-  popover), the direction set outside the `deferred` element is not seen
-  until an element inside sets one. It is not part of a measurement's cache
-  key beyond `fast::text`'s own comparison.
+  input) through `Window::with_text_style`, and in a deferred draw or a
+  nested view built again on its own through the stack put back there. It
+  is not part of a measurement's cache key beyond `fast::text`'s own
+  comparison.
 - The fast path for the window's direction: until an element sets a direction
   or text direction, both are read without resolving the text style; a
   direction pushed with `Window::with_text_style` directly, without an

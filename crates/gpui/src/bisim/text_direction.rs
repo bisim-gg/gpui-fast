@@ -10,7 +10,9 @@
 //! work: `fast::text`'s measurement sets it from the style it measures in,
 //! and `Window::with_text_style` from each refinement that sets one, so an
 //! element calling `shape_line` itself in prepaint or paint gets the
-//! direction of the elements around it. A line shaped with a direction other
+//! direction of the elements around it. Where the window puts back a stack
+//! it saved instead (a deferred draw, a nested view built again on its own),
+//! [`ShapingDirection::follow`] sets it from that stack. A line shaped with a direction other
 //! than its own is kept out of the line layout cache, whose key is the text
 //! alone, and noted beside it (`bisim::line_notes`) so caret mapping later
 //! uses the same base.
@@ -91,6 +93,14 @@ impl ShapingDirection {
     /// guard is dropped: for `Window::with_text_style`.
     pub(crate) fn enter_refined(refinement: &TextStyleRefinement) -> Option<Self> {
         refinement.text_direction.map(Self::enter)
+    }
+
+    /// Shapes with the direction in effect in `window` until the guard is
+    /// dropped: for where the window puts back a text style stack it saved
+    /// (a deferred draw, a nested view built again on its own) instead of
+    /// pushing it refinement by refinement through `Window::with_text_style`.
+    pub(crate) fn follow(window: &Window) -> Self {
+        Self::enter(in_effect(window))
     }
 }
 
