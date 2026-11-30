@@ -422,7 +422,7 @@ div()
     .rounded(px(12.))
     .backdrop_blur(px(18.))        // the Gaussian's standard deviation, as CSS takes it
     .backdrop_saturation(1.8)      // chroma scaled in Oklab, hues kept
-    .backdrop_brightness(0.8)      // as CSS brightness(): darkens without greying
+    .backdrop_brightness(0.8)      // Oklab lightness, chroma kept: deepens, never greys
     .glass_refraction(0.3)         // 0 flat (frosted), 1 strong bending at the edge
     .glass_rim(0.5)                // the lit rim
     .bg(hsla(0., 0., 0.1, 0.3))    // the tint, over the material
@@ -467,17 +467,18 @@ is aligned to that factor in the target's pixels, so still content under a
 moving glass, or moving content under a still one, is filtered the same way
 on every frame); blurs that level along each axis in half floats, mirroring
 at the region's edge (no dark fringe at the window's edge); and saturates
-the result there, a few texels for each pixel drawn. The composite
-magnifies it with a cubic B-spline, bends it near the edge (red a little
-more than blue), encodes it to sRGB, applies the brightness, lights the rim
-and a soft sheen inside the lit edge, dithers it against banding, and
+it and scales its lightness there, in Oklab, a few texels for each pixel
+drawn. The composite magnifies it with a cubic B-spline, bends it near the
+edge (red a little more than blue), encodes it to sRGB, lights the rim and
+a soft sheen inside the lit edge, dithers it against banding, and
 replaces what is under its rounded bounds and rounded clips by its coverage
 with dual source blending, so the element's own shadow, painted between the
 two, does not show through it. The shaders are compiled at run time from
 `glass.hlsl` and the rounded clip coverage at the head of the renderer's
 own generated source, on a thread of their own as soon as a renderer is
-made (about a tenth of a second, once per process); a compile failure is
-logged and glass is drawn as its tint.
+made (about a tenth of a second, once per process, in every app on this
+fork, which also loads `d3dcompiler_47.dll` in release builds now); a
+compile failure is logged and glass is drawn as its tint.
 
 ### What else had to change, and the fallbacks
 
@@ -525,7 +526,9 @@ Each of these assumed that a pixel depends only on what covers it.
   target's alpha (premultiplied), so translucent targets stay right.
 - **Rounded clips**: the composite is clipped by the clip stack as every
   fragment is, and the region by the content mask, so it never reads past
-  the clip.
+  the clip. Test: `glass_inside_a_rounded_clip_is_clipped_by_it`, an element
+  tree painted by GPUI at the window's scale factor and drawn by the
+  renderer.
 - **Device recovery, resize, scale factor**: the glass objects are made
   again for a new device (test: `glass_follows_a_new_device`); nothing is
   the window's size, and regions and parameters come from each frame's
@@ -535,6 +538,20 @@ Each of these assumed that a pixel depends only on what covers it.
   target that is not 8-bit RGBA or BGRA; when the shaders fail to compile.
 - **Software adapters** (WARP) draw glass with a cheaper composite:
   bilinear magnification, no red and blue split.
+- **`Window::paint_layer`** (a scene layer, whose primitives share one draw
+  order and are drawn kind by kind): glass painted inside one is not
+  handled; its capture may come after what the layer paints after it. Only
+  text lines and gpui-fast's own layer replay paint inside one today.
+
+Covered by a rule but no test of their own: composition surfaces, retained
+views (beyond the sprites coming through `Scene::insert_primitive` as any
+sprite does), resize and the scale factor. On the real renderer, a window
+scrolled by the wheel came out pixel for pixel the same with scroll layers,
+without them, and with partial redraw and overdraw culling forced on
+(`GPUI_SCROLL_LAYERS=0 GPUI_PARTIAL_REDRAW=1 GPUI_OVERDRAW_CULLING=1`).
+The bending's own test is `refraction_bends_the_backdrop_near_the_edge_only`;
+at the blurs the example uses the bending is subtle, and shows most on
+clear glass (`Glass::clear`) over sharp content.
 
 ### Cost
 
@@ -550,9 +567,12 @@ Intel UHD 770), a 140 Hz display, Windows 10 19045.
   rasterizing, all 24 threads): about 4.5 ms against 0.6 ms.
 - `bisim_glass` scrolling by itself at 1200 px/s (`BISIM_GLASS_AUTOSCROLL`,
   its window 980 by 760): every frame at the display's 7.14 ms with glass
-  and without, p99 about 10 ms in both; the process used 12 to 16 % of one
+  and without, p99 about 10 ms in both, with the pointer over the header
+  (the list on its scroll layer) and over the list (its hover toolbar of
+  glass keeping the list off its layer); the process used 12 to 16 % of one
   core with glass and 12 to 17 % without (the same within the noise), and
-  3 to 7 MB more memory with glass.
+  3 to 7 MB more memory with glass. Before the shaders were compiled ahead,
+  the first frame with glass waited about 150 ms for them.
 
 Nothing is cached between frames: every frame drawn reads and blurs the
 backdrop again. What would keep it cheaper where it matters (software
@@ -564,8 +584,10 @@ app may also turn glass off on a software adapter
 
 ### Known gaps of glass
 
-- Dark glass over bright content goes brown, as tinted glass does; iOS
-  adapts its tint to the content under it, which this does not.
+- Glass does not adapt to the content under it as iOS's does: dark glass
+  over bright content turns deep amber or deep blue (lightness scaled,
+  chroma kept) and its light text loses contrast; the app's tint has to
+  carry legibility.
 - While an element fades (opacity below 1) its own drop shadow shows
   through the material in proportion.
 - Glass reads what this window paints, never the desktop behind it (that
@@ -618,8 +640,8 @@ app may also turn glass off on a software adapter
   scrolling edge to edge under a glass header and a glass message box,
   with a glass hover toolbar, a right-to-left typing indicator, a glass
   menu (right click a message) and a glass dialog over the dimmed window,
-  dark and light. Its header switches the theme, opens the dialog and turns
-  glass off; `BISIM_GLASS_THEME`, `BISIM_GLASS_SCENE`, `BISIM_GLASS_OFF`,
+  dark and light (its only gradients are the glass's own rim and sheen). Its
+  header switches the theme, opens the dialog and turns glass off; `BISIM_GLASS_THEME`, `BISIM_GLASS_SCENE`, `BISIM_GLASS_OFF`,
   `BISIM_GLASS_SCROLL` and `BISIM_GLASS_AUTOSCROLL` set where it starts.
 - `cargo run --release --example bisim_rtl -p gpui`: a right-to-left chat
   window. `BISIM_RTL_DIRECTION=ltr` starts it left to right, and
