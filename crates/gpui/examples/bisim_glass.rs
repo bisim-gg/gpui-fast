@@ -77,7 +77,7 @@ impl Theme {
                 text: rgb(0xf2f3f5).into(),
                 muted: hsla(225. / 360., 0.06, 0.70, 1.),
                 faint: hsla(225. / 360., 0.05, 0.52, 1.),
-                bar: hsla(228. / 360., 0.10, 0.12, 0.30),
+                bar: hsla(228. / 360., 0.10, 0.12, 0.22),
                 bar_edge: hsla(0., 0., 1., 0.10),
                 control: hsla(0., 0., 1., 0.08),
                 menu: hsla(228. / 360., 0.10, 0.11, 0.44),
@@ -88,7 +88,7 @@ impl Theme {
                 code: hsla(228. / 360., 0.10, 0.08, 1.),
                 hover: hsla(0., 0., 1., 0.025),
                 saturation: 1.8,
-                brightness: 0.8,
+                brightness: 0.74,
             }
         } else {
             Theme {
