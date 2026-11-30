@@ -123,6 +123,9 @@ pub use app::*;
 pub use asset_cache::*;
 pub use assets::*;
 pub use bisim::direction::LayoutDirection;
+pub use bisim::glass::{Glass, GlassRefinement, GlassStyled};
+#[doc(hidden)]
+pub use bisim::glass::{GLASS_TEXTURE_BASE, GlassComposite, GlassPass, glass_pass, is_glass_texture};
 pub use bisim::text_direction::TextDirection;
 pub use color::*;
 pub use element::*;

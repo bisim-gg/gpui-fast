@@ -1,5 +1,5 @@
-//! Everything Bisim adds to gpui-fast for right-to-left text and layout
-//! (Persian) lives under this module.
+//! Everything Bisim adds to gpui-fast lives under this module: right-to-left
+//! text and layout (Persian), and the glass material (`glass`).
 //!
 //! gpui-fast is a fork of Zed's GPUI that keeps merging upstream; Bisim's
 //! fork keeps merging gpui-fast the same way. So this module follows
@@ -11,6 +11,7 @@
 pub(crate) mod bidi;
 pub(crate) mod decorations;
 pub(crate) mod direction;
+pub(crate) mod glass;
 pub(crate) mod line_notes;
 pub(crate) mod reorder;
 pub(crate) mod text_direction;

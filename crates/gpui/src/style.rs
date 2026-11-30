@@ -7,9 +7,9 @@ use std::{
 use crate::{
     AbsoluteLength, App, Background, BackgroundTag, BorderStyle, Bounds, ContentMask, Corners,
     CornersRefinement, CursorStyle, DefiniteLength, DevicePixels, Edges, EdgesRefinement, Font,
-    FontFallbacks, FontFeatures, FontStyle, FontWeight, GridLocation, Hsla, Length, Pixels, Point,
-    PointRefinement, Rgba, SharedString, Size, SizeRefinement, Styled, TextRun, Window, black, phi,
-    point, px, quad, rems, size,
+    FontFallbacks, FontFeatures, FontStyle, FontWeight, GlassRefinement, GridLocation, Hsla,
+    Length, Pixels, Point, PointRefinement, Rgba, SharedString, Size, SizeRefinement, Styled,
+    TextRun, Window, black, phi, point, px, quad, rems, size,
 };
 use collections::HashSet;
 use refineable::Refineable;
@@ -314,6 +314,10 @@ pub struct Style {
 
     /// The direction this element lays its children out in, resolved from `text.direction`
     pub direction: crate::bisim::direction::LayoutDirection,
+
+    /// The glass material behind this element's background (Bisim's `bisim::glass`)
+    #[refineable]
+    pub glass: crate::bisim::glass::Glass,
 
     /// Whether to draw a red debugging outline around this element
     #[cfg(debug_assertions)]
@@ -719,7 +723,9 @@ impl Style {
             .to_pixels(rem_size)
             .clamp_radii_for_quad_size(bounds.size);
 
+        crate::bisim::glass::capture(self, bounds, window);
         window.paint_drop_shadows(bounds, corner_radii, &self.box_shadow);
+        crate::bisim::glass::composite(self, bounds, corner_radii, window);
 
         let background_color = self.background.as_ref().and_then(Fill::color);
         if background_color.is_some_and(|color| !color.is_transparent()) {
@@ -824,6 +830,7 @@ impl Default for Style {
             grid_cols: None,
             grid_location: None,
             direction: crate::bisim::direction::LayoutDirection::Ltr,
+            glass: crate::bisim::glass::Glass::default(),
 
             #[cfg(debug_assertions)]
             debug: false,
