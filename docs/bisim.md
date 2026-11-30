@@ -200,6 +200,13 @@ and this page.
 - `line_layout.rs`, `layout_line` and `layout_wrapped_line`: keep the
   `crate::bisim::bidi` hooks at their start and around upstream's shaping and
   wrapping.
+- `window.rs`, `paint_deferred_draws`: this branch puts a deferred draw's
+  text style stack back for its paint (`bisim::direction::enter_deferred_paint`),
+  as upstream does for its prepaint only. So whatever a deferred element reads
+  of the text style while painting (alignment, `Window::text_style`) now
+  comes from around the `deferred` element, in a left-to-right window too.
+  If upstream starts putting it back itself, drop the hook and keep
+  `ShapingDirection::follow` beside upstream's.
 - gpui-fast's `docs/upstream-sync.md` step 5 (`fast/interactive_text.rs`
   follows `LineLayout::index_for_x`): for text that reorders, the stretches
   now come from `bisim::text_hit` and follow the caret stops; text that does
@@ -271,7 +278,9 @@ through Win32 `SendInput`:
   `index_for_x`), which this branch's shadows make bidi-aware, so within a
   row they are right. Home and End go to the paragraph's start and end
   (GPUI Kit's choice for a textarea), on the right and the left of a
-  Persian paragraph. Three things are not right:
+  Persian paragraph. All of this was seen both with the textarea's text
+  direction automatic, as the app has it, and forced right to left; typing
+  inserts where the caret is drawn. Three things are not right:
   - A row's base direction is its own. Each row is shaped alone and
     `TextDirection::Auto` takes the row's first strong character, so a
     continuation row of a Persian paragraph that starts with a Latin word
@@ -287,10 +296,14 @@ through Win32 `SendInput`:
   - Left and Right follow GPUI Kit's direction (`arrows_mirrored`), now
     always left to right: in a Persian paragraph Left moves the caret right.
 - **Context menu** (`ContextMenu`, GPUI's `anchored` at the pointer): opens
-  to the left of the pointer, its items mirrored. A **submenu** (an
-  `anchored` element whose child is placed with `left(..)`) opens on the
-  left, where the mirrored inset puts it; its chevron still points right and
-  Right still opens it (both read GPUI Kit's direction).
+  to the left of the pointer, its items mirrored. A **submenu** opens on the
+  left either way: GPUI Kit opens it on the right when there is room (an
+  `anchored` element whose child is placed with `left(..)`, which mirrors to
+  the left) and on the left when there is not. Its chevron still points
+  right, and the key that enters it is the one for the side GPUI Kit chose:
+  Right for a submenu the mirroring drew on the left (a dropdown's, seen),
+  Left for one GPUI Kit put there itself (a context menu by the window's
+  right edge, seen).
 - **Popover and dropdown menu** (GPUI Kit's `Popup` and `Positioner`, not
   `anchored`): their content mirrors, but they open from the trigger's left
   edge, growing right, since GPUI Kit places them by its own direction.
@@ -303,6 +316,8 @@ through Win32 `SendInput`:
   Kit's `Scrollbar` places itself by its `ScrollbarPlacement` (right unless
   told otherwise), not by a direction, and `MessageScroller` takes no
   placement from its caller.
+
+Not opened: tooltips, `Select`, date pickers, sheets and notifications.
 
 ## Tests
 
