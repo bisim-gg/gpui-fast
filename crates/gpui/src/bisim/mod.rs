@@ -1,5 +1,6 @@
 //! Everything Bisim adds to gpui-fast lives under this module: right-to-left
-//! text and layout (Persian), and the glass material (`glass`).
+//! text and layout (Persian), the glass material (`glass`), run sizes
+//! (`run_size`) and where a tooltip stands (`tooltip`).
 //!
 //! gpui-fast is a fork of Zed's GPUI that keeps merging upstream; Bisim's
 //! fork keeps merging gpui-fast the same way. So this module follows
@@ -17,6 +18,7 @@ pub(crate) mod reorder;
 pub(crate) mod run_size;
 pub(crate) mod text_direction;
 pub(crate) mod text_hit;
+pub(crate) mod tooltip;
 
 #[cfg(test)]
 mod tests;

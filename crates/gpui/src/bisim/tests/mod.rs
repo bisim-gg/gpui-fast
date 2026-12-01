@@ -7,3 +7,4 @@ mod reorder;
 mod run_size;
 mod text_direction;
 mod text_hit;
+mod tooltip;
