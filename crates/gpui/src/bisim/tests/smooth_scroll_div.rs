@@ -1016,7 +1016,7 @@ fn a_click_during_a_glide_reaches_the_row_drawn_under_it() {
 /// takes does not move the offset as it is dispatched, so scroll layers do
 /// not credit that notify to the scroll and the frame repaints the layer.
 /// One notch costs that one frame; in a burst the repaints demote the layer
-/// (when written, 3 of 18 frames composited for four notches, against 13
+/// (when written, 3 of 18 frames composited for four notches, against 14
 /// without the listener). Prints the counts; checks that every frame draws
 /// what a window without layers draws and that each glide lands exactly.
 #[test]
