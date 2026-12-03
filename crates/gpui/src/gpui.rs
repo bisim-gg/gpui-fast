@@ -132,6 +132,7 @@ pub use bisim::glass::{
 pub use bisim::run_size::sized_face as bisim_sized_face;
 pub use bisim::text_direction::TextDirection;
 pub use bisim::tooltip::TooltipPlacement;
+pub use bisim::smooth_scroll::{WheelAcceleration, WheelScrolling};
 pub use color::*;
 pub use element::*;
 pub use elements::*;

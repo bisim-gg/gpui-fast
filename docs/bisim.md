@@ -214,6 +214,13 @@ prints Persian test strings, which the console's code page cannot.
   above what they name; the pointer stands in for the element, whose bounds
   a tooltip request does not carry. It is a matter of taste, not of
   right-to-left text, so an app gets upstream's unless it asks.
+- **Smooth wheel scrolling** (`bisim::smooth_scroll`, ours, opt-in):
+  upstream's wheel unless an app sets the `WheelScrolling` global to
+  `Smooth` (Bisim's app does): then a mouse wheel notch moves 100/3 px a
+  line (100 px at Windows' three lines), glided on Bisim Glide, Bisim's own
+  motion model, each frame showing where the glide is when the frame is on
+  screen. Wheel acceleration is a second global, off by default. See
+  [Smooth wheel scrolling](#smooth-wheel-scrolling).
 
 ## New public API
 
@@ -242,6 +249,15 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
 - `gpui::TooltipPlacement { AtPointer, AbovePointer }`, a global
   (`cx.set_global(TooltipPlacement::AbovePointer)`); `AtPointer`,
   upstream's, is the default.
+- `gpui::WheelScrolling { Instant, Smooth }`, a global
+  (`cx.set_global(WheelScrolling::Smooth)`); `Instant`, upstream's, is the
+  default. It may change at any time: a glide under way then lands where it
+  was going (a list's stops where it stands if a notch over it comes
+  first).
+- `gpui::WheelAcceleration { Off, On }`, a global
+  (`cx.set_global(WheelAcceleration::On)`); `Off` is the default. Under
+  `WheelScrolling::Smooth`, `On` lets a fast spin move farther per notch
+  (see [Bisim Glide](#bisim-glide)).
 - `Font::size_adjust(scale)`: the font drawn at `scale` times the size of the
   text it is in, for a run in a size of its own ([Run sizes](#run-sizes)).
   Hidden from the docs, for platform crates: `gpui::bisim_sized_face` and
@@ -298,16 +314,27 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui_windows/src/fast/partial.rs` | `Partial::frame` passes the plan through `bisim::glass::widen`; `tidy` and `MAX_DAMAGE` are `pub(crate)` for it | partial redraw draws a glass again when anything under it changes |
 | `script/check-upstream`, `script/upstream-allowlist` | `bisim/` treated as `fast/`, `bisim` hooks counted apart; an allow-list entry for `styled.rs` | the check reports only the ported pull requests |
 | `crates/gpui/src/window.rs`, tooltips | `prepaint_tooltip` hands upstream's bounds to `bisim::tooltip::place`, which keeps them or, with `TooltipPlacement::AbovePointer`, puts the tooltip above the pointer | an app can have a tooltip stand above the pointer, centred, or under it without room above (Discord's), not on the control beside |
+| `crates/gpui/src/gpui.rs`, smooth wheel | `pub use` of `bisim::smooth_scroll::WheelScrolling` and `WheelAcceleration` | public API |
+| `crates/gpui/src/window.rs`, smooth wheel | `Window::bisim_wheel` field (`bisim::smooth_scroll::WindowWheel`) and its initial value | the glides running in a window |
+| `crates/gpui/src/elements/div.rs`, smooth wheel | `Interactivity::paint_scroll_listener` takes a `bisim::smooth_scroll::DivWheel::paint` between upstream's `hitbox` and `current_view` lines, and its wheel listener hands the delta it mapped onto the container's axes to `bisim::smooth_scroll::div_wheel` before the concurrent-scroll rule, returning when a glide took the notch | a div's wheel, and a `uniform_list`'s (it scrolls through the div's listener), glides |
+| `crates/gpui/src/elements/list.rs`, smooth wheel | `List::paint` takes a `bisim::smooth_scroll::ListWheel::paint` after upstream's `hitbox_id` line, and its wheel listener hands the event to `bisim::smooth_scroll::list_wheel` before upstream's accumulator, returning when a glide took the notch; `StateInner::scroll` is `pub(crate)`; `bisim::smooth_scroll::list_jumped` is the first line of `ListState::reset`, `scroll_by`, `scroll_to_end`, `set_follow_mode`, `scroll_to`, `scroll_to_reveal_item`, `scrollbar_drag_started` and `set_offset_from_scrollbar`, and runs as `List::prepaint` applies an autoscroll request | a list's wheel glides, through upstream's own scroll; code that moves a list ends its glide |
+| `crates/gpui/src/fast/layers/policy.rs` | `last_decision` is no longer `#[cfg(test)]` | the wheel trace logs what a container's scroll layer did in each frame of a glide |
+| `crates/gpui_windows/src/system_settings.rs` | `WindowsSystemSettings::update` reads the wheel settings again when `bisim::wheel_settings::changed` says so (a guard in place of upstream's arm), which matches the SET actions only | `WM_SETTINGCHANGE` carries the SET action of a change (`SPI_SETWHEELSCROLLLINES`, `SPI_SETWHEELSCROLLCHARS`), not the GET ones upstream matched, so a new number of lines a notch scrolls was read only when the app started again |
+| `crates/gpui/src/fast/layers/hover_freeze.rs` | `frozen` also holds while `bisim::smooth_scroll::holds_hover` says a glide runs in the window (one more operand in its condition) | hover held still under a still pointer for as long as a glide moves rows under it, not 100 ms after its last notch |
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
 
 New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
-`direction.rs`, `glass.rs`, `line_notes.rs`, `reorder.rs`, `run_size.rs`,
-`text_direction.rs`, `text_hit.rs`, `tooltip.rs`, `tests/`),
+`direction.rs`, `frame_clock.rs`, `glass.rs`, `glide.rs`, `line_notes.rs`,
+`reorder.rs`, `run_size.rs`, `smooth_scroll.rs`, `text_direction.rs`,
+`text_hit.rs`, `tooltip.rs`, `tests/`),
 `crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `glass/mod.rs`,
-`glass/glass.hlsl`, `glass/tests.rs`, `run_size.rs`),
+`glass/glass.hlsl`, `glass/tests.rs`, `run_size.rs`, `shape.rs`,
+`wheel_settings.rs`),
 `crates/gpui/examples/bisim_rtl.rs`, `crates/gpui/examples/bisim_glass.rs`,
 `crates/gpui/examples/bisim_run_size.rs` and this page. No crate was added
-for glass or run sizes.
+for glass or run sizes, nor for the frame clock: gpui's `windows`
+dependency takes the workspace's features, which already include
+`Win32_Graphics_Dwm` and `Win32_System_Performance`.
 
 ## When merging gpui-fast or Zed
 
@@ -353,6 +380,29 @@ for glass or run sizes.
 - If upstream ever adds a backdrop filter of its own (Zed's closed drafts
   #63773 to #63780 tried, as offscreen effect layers), compare it with
   `bisim::glass` before keeping both.
+- `div.rs`, `paint_scroll_listener`: the two smooth wheel hooks stand
+  between upstream lines, never next to gpui-fast's (`fast_scroll_max`,
+  `subtrees`, `fast_container`, the `moves` check), so check-upstream counts
+  them as Bisim's: gpui-fast's allow-listed budget for `div.rs` is spent.
+  `div_wheel` must stay after the listener maps the delta onto the
+  container's axes and before anything moves the offset. If upstream
+  changes how the wheel listener maps or applies a delta, port it into
+  `div_wheel`, which applies the concurrent-scroll rule itself to a notch
+  it glides.
+- `list.rs`, `ListState`: a list's glide ends only when code that moves the
+  list calls `bisim::smooth_scroll::list_jumped`. Any `ListState` method
+  upstream adds that moves the list (sets the anchor, the follow state or
+  the offset) needs that line first, or a glide under way carries on from
+  where the code put the list. A method that only adds, removes or measures
+  rows must not have it. If upstream changes `StateInner::scroll` (what a
+  wheel delta does to a list), the glide follows, since each step goes
+  through it; if upstream's list wheel listener stops calling it, port the
+  change into `list_wheel`.
+- `fast/layers/hover_freeze.rs`, `frozen`: keep `holds_hover` among the
+  reasons hover is held, beside the pointer check. If gpui-fast changes
+  what a wheel event does to the freeze (`note_wheel`), check that a zero
+  `Lines` event still holds hover and draws the window again once, as
+  `smooth_scroll`'s tick relies on when the last glide settles.
 
 ## GPUI Kit
 
@@ -760,6 +810,285 @@ the font's identity (`bisim::run_size`):
   position and height, not the run's own: a background covers the whole line
   height, as GPUI paints it for every run.
 
+## Smooth wheel scrolling
+
+Upstream moves a scroll area by a notch's whole distance in the event that
+brings it: Windows' three lines times the area's line height (72 px at
+Bisim's rem of 15), in one frame. With
+`cx.set_global(WheelScrolling::Smooth)` a notch moves 100 px and glides
+there on Bisim Glide (`bisim::smooth_scroll`, `bisim::glide`,
+`bisim::frame_clock`); without it nothing changes.
+
+```rust
+cx.set_global(gpui::WheelScrolling::Smooth);
+// Optional, off by default: a fast spin moves farther per notch.
+cx.set_global(gpui::WheelAcceleration::On);
+```
+
+**Distance.** A line is 100/3 px whatever the area's line height, so a
+notch of Windows' default three lines moves 100 px (`LINE`). Windows sends
+"one screen at a time" as about 4.29e9 lines (`PAGE_LINES` and up), which
+upstream scrolls to the end; here it moves 0.875 of the area (`PAGE`), so
+the lines read last stay in view. The motion is
+[Bisim Glide](#bisim-glide)'s.
+
+**Lines per notch.** Windows says how many lines a notch scrolls (three by
+default; the Control Panel's "Mouse" settings change it), and a notch glides
+100/3 px a line. Upstream read the setting again only for a
+`WM_SETTINGCHANGE` with a GET action, which Windows never sends; it sends
+the SET action that made the change. `gpui_windows`' `bisim::wheel_settings`
+matches the SET actions (`SPI_SETWHEELSCROLLLINES` 0x69,
+`SPI_SETWHEELSCROLLCHARS` 0x6D) and not the GET ones, so a new setting
+applies to the next notch, without a restart. This holds under `Instant`
+too. Nothing in this branch reads the client area animation setting
+(`SPI_SETCLIENTAREAANIMATION`, 0x1043): reduced motion is the app's to set
+(`App::set_reduce_motion`).
+
+**What glides.** A wheel notch (`ScrollDelta::Lines`) with no Ctrl, Alt or
+platform key, over a div that scrolls (`overflow_*_scroll`), a
+`uniform_list`, which scrolls through the div's listener, or a `list` (a
+`ListState`, see [Lists](#lists-glide-too)). The div's listener
+maps the delta onto the area's axes as upstream does, then hands it to
+`div_wheel`, which takes the notch: the offset does not move in the event.
+The notch goes to the area's glide with the range the content can go to,
+in the glide's own coordinates, and the glide keeps its target in it, so a
+fling eases into the end. A precise scroll (a touchpad's pixels, a
+touchscreen) and a wheel with a modifier move at once as upstream has
+them, and stop a glide of that area where it stands. Under reduced motion
+(`App::reduce_motion`) a notch moves the smooth wheel's distance at once.
+If the app sets the global back to `Instant`, or reduced motion on, a
+glide under way lands on its target on the next frame, or as the next
+notch over its area is dispatched (a list's stops where it stands, then
+the notch moves it as upstream does). GPUI Kit's `ScrollBounce` takes the
+wheel before the list or div it wraps, which then does not glide.
+
+**Frames.** One glide per area, keyed by the address of its offset cell (a
+list's by the address of its state), in the window's `WindowWheel`; the
+window's glides step once a frame from one `Window::on_next_frame`
+callback, which runs before the frame is drawn, so each step is drawn in
+that frame. Never `request_animation_frame`, which marks the view that
+holds the area as animating and keeps its scroll layer from compositing,
+and never `refresh`, which draws everything again. The tick asks the frame
+clock once when the frame will be on screen and the display's period
+([The frame clock](#the-frame-clock)), and each glide is sampled there.
+Each step writes the offset and sends what the div's wheel listener sends
+for a scroll (the retained subtrees marked, `note_scrolled`, a
+notification of the view), so a frame of a glide is a frame that only
+scrolled. A step is taken only when it changes the device pixel the
+content is drawn at (the offset times the scale, rounded half toward zero,
+as scroll layers snap it); the last step goes whatever its size. The
+offset written is the glide's own unrounded position, so a glide lands
+exactly on its target. A div moves from an edge on its first step; a list
+holds a step that would leave it within 1.5 px of the edge it leaves
+(`LEAVE_EDGE_HOLD`), because its tail rules re-follow the end within a
+pixel and would pull it back.
+
+**Memory.** A glide that settles, or that an edge stops, leaves its
+cadence and the wheel's rate for the next glide of its area
+(`WindowWheel` keeps it by the area's key, with where the area stood),
+for 400 ms after its last notch: a slow roll keeps its pace from one glide
+to the next instead of starting over. It is used only while the area
+still stands where the glide left it, and it is dropped when something
+else wrote the offset, code moved the list, the area is gone, a precise
+scroll or a wheel with a modifier came, or a glide landed at once
+(reduced motion, `Instant`).
+
+**Hover.** `fast::layers::hover_freeze` holds hover still for 100 ms after
+a wheel event while the pointer stays where the event found it, so that the
+rows a wheel moves under a still pointer are not rendered again for their
+hover, nor start a hover animation that keeps the area off its scroll
+layer. A glide moves rows for up to half a second after its last notch, so
+`hover_freeze::frozen` also holds while a glide runs in the window
+(`holds_hover`, a one-line hook), still only while the pointer has not
+moved since the last wheel event. When the window's last glide settles with
+hover held for it, the tick notes a wheel event that moved nothing
+(`hover_freeze::note_wheel` with zero lines): hover stays held in the frame
+the glide lands in, and the freeze's own timer draws the window again once,
+110 ms later, where hover follows the pointer again, as after a notch. When
+a wheel event of the last 100 ms or a swipe's fingers still hold it, their
+own timer or lift does that instead. A pointer that moves hovers what is
+under it at once, and from then on the rows the glide moves under it are
+hovered as they pass. A glide that never ended would hold hover until the
+pointer moves; every glide ends at its plan's end, and the tests check that
+nothing is left once it does.
+
+**A known cost.** Scroll layers credit another wheel listener's notify to a
+scroll only when the container scrolled in that dispatch. A notch a glide
+takes does not move the offset as it is dispatched, so a listener that
+notifies when the offset moved since it last looked, as GPUI Kit's scrollbar
+does, makes the frame the notch lands in a change of content, which
+repaints the layer. For one notch that moves a repaint rather than adding
+one: in the test, 12 of 13 frames composite with the listener and without
+it, the one repaint without it being a later frame (by the policy's code, a
+scroll showing what the layer had not painted). A burst of notches demotes
+the layer (four notches three frames apart: 3 of 18 frames composited,
+against 14 without the listener). Not fixed yet.
+
+**What ends a glide.** Anything else that writes the offset: the glide
+compares the cell with what it last wrote before each step, so a
+`ScrollHandle::set_offset`, `scroll_to_bottom`, a `uniform_list`'s
+`scroll_to_item` (applied as it is prepainted), a scrollbar drag, or the
+clamp after the content shrank wins, and the glide ends where that put the
+content. This needs no hook in `ScrollHandle`, and relies on painting never
+writing an offset back: the clamp in `clamp_scroll_position` changes
+nothing in range, and the snapping of `fast::layers` and `uniform_list` is
+never written to the cell. A glide also ends when its area is gone (the
+cell dropped with its element state) or its window closes. An edge that
+stops a step short (the content shrank) ends that axis.
+
+**Hooks.** `div.rs` has two: `DivWheel::paint` as the listener is painted,
+and `div_wheel` in the listener. Without the global and with no glide in
+the window `DivWheel::paint` returns nothing and `div_wheel` returns at
+once, so upstream's path runs untouched. With it, `DivWheel::paint` takes
+what a step needs (the scroll max, the retained subtrees, the scroll
+container and the view) itself, rather than from the listener's own values,
+so the hooks name no gpui-fast value and stand between upstream lines (see
+[When merging](#when-merging-gpui-fast-or-zed)).
+
+**Trace.** `BISIM_SCROLL_TRACE=1` (read once) logs at info level under the
+target `bisim::wheel`: a line per notch (the area's key, lines, distance
+after acceleration, the multiplier, the target, and the plan each axis
+made: `push`, `carry`, `catch`, `brake` or `stop`, `held` where the target
+did not move, `-` with no notch on the axis), a line per tick (ms since the
+glide's first notch and since the last tick, the present time in ms since
+the first notch and the period, so a present that repeats or skips a
+period shows, the glide's value, the step, how far the area moved, the
+offset after, and what the area's scroll layer did in the frame before:
+`Composite`, `Repaint`, `Bypass` or `None`), and a line when a glide ends
+(why: `settled`, `stopped`, `landed`, `written`, `jumped`, `gone`,
+`unlaid`, `precise`, `modifier` or `instant`; when, its frames, the mean
+and longest interval and how many were over 1.5 times the median, how far
+it moved against its target, and how often each layer decision came).
+
+### Lists glide too
+
+A `list` keeps its position as a row and a distance into it
+(`ListOffset`), which splices and measurements carry along with the
+content, not as a number. So a list's glide keeps only what it has sent,
+and at each frame steps the list from wherever it stands: rows prepended
+during a glide (older history loaded) keep the row it shows still, and the
+glide goes the rest of its way through them.
+
+**Hooks.** `List::paint` takes a `ListWheel::paint` (the state and the view)
+as it registers its wheel listener, and the listener hands the event to
+`list_wheel` before upstream's own handling, returning when a glide took
+the notch. Each step moves the list through upstream's own
+`StateInner::scroll` (now `pub(crate)`), from where the list stands clamped
+to its range (a bottom-aligned list at its end, or one `scroll_to_end` just
+sent there, is resolved first), so a frame of a list's glide does what a
+wheel event does upstream: the anchor set, following the tail stopped when
+it scrolls up, the scroll handler run once, the scroll layer told
+(`note_list_scrolled`) and the view notified. A notch toward the edge the
+list stands at, with every row that way measured, starts no glide:
+`list_wheel` leaves it to upstream's listener, which moves nothing but
+runs the scroll handler, as it does upstream. Without the global and with
+no glide in the window, `list_wheel` returns at once.
+
+**Its range.** Rows a list has not measured count as 0 high. So the range
+a notch's target is kept in is bounded only on a side where every row is
+measured (the rows above the one at the top, or from it to the end): a
+notch up into history the list has not drawn yet glides its whole
+distance, the rows coming in measured as it goes. When a notch turns a
+glide around, its old target is first brought within the room measured
+the way it was going (`Glide::retarget`), so the notch back is not eaten by
+a target the measured rows never reach. Where every row ahead is measured,
+a step an edge cuts short ends the glide if its target lies past the edge;
+a glide turned around that is still going the old way waits at the edge
+instead. Otherwise a step cut short waits for the next frame's layout to
+measure more rows, until there is no room ahead. Whether a step was cut
+short is judged at the rounding of the farther of where the list stood and
+where it went (its positions are f32).
+
+**The tail.** A glide whose target the range kept at the end of a list
+whose rows are all measured that way follows the end: content appended
+during it (a message arriving) moves its target to the new end
+(`Glide::retarget`, which keeps the glide's speed and cadence), so a list
+that follows its tail and is glided back to it is still at its end, and
+still following, when it lands.
+
+**What ends a list's glide.** Code that moves the list: each of
+`ListState::reset`, `scroll_by`, `scroll_to_end`, `set_follow_mode`,
+`scroll_to`, `scroll_to_reveal_item`, `scrollbar_drag_started` and
+`set_offset_from_scrollbar` calls `list_jumped` first, and so does
+`List::prepaint` as it applies an autoscroll request (a focused row
+revealed). `list_jumped` marks every glide of that state (a thread-local
+list, `LIVE_LISTS`, read without borrowing the state), and the glide ends
+before its next step, where the code put the list. On purpose, nothing
+else ends it: `splice` and `splice_focusable` (rows added or removed),
+`remeasure` and `remeasure_items`, and layout's own rewrite of the anchor
+(following the tail, a row's height changing) keep it going, since the
+list rewrites its anchor as it lays out and a glide that compared
+positions would end on every prepend. It also ends when the state is
+dropped, the window closes, or the list was never laid out.
+
+### Bisim Glide
+
+`bisim::glide` is Bisim's own motion model for the wheel. It is pure math
+in model seconds, with no window, clock or element; `smooth_scroll` gives
+it each notch (`Glide::notch`, with the notch's dispatch time, its distance
+and the area's range) and samples it once a frame (`Glide::sample`, at the
+frame's present time).
+
+- **Plans.** Each axis follows one plan: a polynomial of the fifth degree
+  in time, from where the glide stands (its position, speed and
+  acceleration) to its target, where it arrives with no speed and no
+  acceleration. A notch makes a new plan of one of four kinds. A push, from
+  rest or nearly, starts at once at 1.5 times its distance over its
+  duration and eases out: 200 ms for 100 px, growing as the cube root of
+  the distance, 100 to 400 ms. A carry, while the wheel spins the same way,
+  starts from the glide's own speed and acceleration, so the speed never
+  steps, and lasts the mean of the last four gaps between notches plus
+  100 ms, 140 to 220 ms. A catch, for a target behind the motion, makes one
+  smooth turn. A brake, for a notch against a fast glide, stops it within
+  80 ms without turning, the target cut to where that brake reaches. A
+  notch whose target the range moves behind the glide is a catch, not a
+  brake.
+- **Chatter, slow rolls, edges.** A notch back within 20 ms of a notch
+  forward is the wheel's chatter: it is added, and brakes nothing. A slow
+  roll's pace stretches its pushes up to 280 ms, and a carry into a target
+  an edge cut lasts at least 280 ms, so a fling lands softly.
+- **Exact.** No plan passes its target, and none but a catch, in its one
+  turn, moves away from it. N notches land exactly on N times the notch: a
+  plan is done once it stays within 0.25 px of its target, and is then
+  exactly there.
+- **Time.** `Glide::notch` and `Glide::sample` map the clock onto model
+  time. The first sample sets it so that the first frame shows a whole
+  frame period of motion (14.7 px at 60 Hz for a notch of 100 px), whenever
+  in the period the notch came. A notch takes effect when it came, never
+  before the frame last shown; the cadence reads its dispatch time.
+- **Memory.** A settled glide leaves its cadence and wheel rate
+  (`Memory`) for 400 ms, so a slow roll keeps its pace from one glide to
+  the next (see [Memory](#smooth-wheel-scrolling) above for when an area
+  keeps it).
+- **Acceleration** (`WheelRate`, `lead_bound`), only under
+  `WheelAcceleration::On` and never for a notch that means a page: the
+  wheel's rate in detents per second (a notch's lines over the lines a
+  notch scrolls, read from Windows), leaking over 100 ms. From 28 to 64
+  detents per second a notch's distance is multiplied by 1 up to 2.5, but
+  a notch adds no more than its own distance while the target is 1.5 times
+  the area's length ahead of the content.
+- Every constant is named once at the top of `glide.rs`, with what it
+  changes in the feel.
+
+### The frame clock
+
+`bisim::frame_clock::pace` says when the frame being built will be on
+screen (its present time) and the display's period, and a glide is sampled
+at the present time, not at the time the frame is built: frames are built
+a little early or late within a period, but shown on its vblanks, so a
+glide sampled when its frames are built would step unevenly. On Windows the
+vblanks come from the compositor (`DwmGetCompositionTimingInfo`: the time
+of a vblank and the period, on the performance counter, mapped onto
+`Instant` by reading both clocks together), read again every 250 ms, and
+used only while they make sense: a period of 2 to 50 ms and a vblank
+within a second of now. The present time is then the first vblank after
+now. Otherwise, and on other platforms, it is now plus the refresh
+interval of the window's display (60 Hz when that is not known). A present
+time never goes before the last one. In tests it is the executor's now
+plus 1/60 s, with a period of 1/60 s. The clock is a field of the window's
+`WindowWheel`; the Windows calls take the `windows` crate's features gpui
+already has from the workspace, so no crate or feature was added.
+
 ## Tests
 
 - `cargo test -p gpui --features test-support --lib bisim`: caret stops,
@@ -789,7 +1118,7 @@ the font's identity (`bisim::run_size`):
   Persian line, a word moved by a tab keeping its spacing with a ZWNJ), and
   `bisim::app_fonts::tests` (Persian in an app-loaded font after a Latin one,
   a family named in `Font::fallbacks` first; they read
-  `C:\Windows\Fonts	ahoma.ttf` and the repository's IBM Plex Sans).
+  `C:\Windows\Fonts\tahoma.ttf` and the repository's IBM Plex Sans).
   `platform::tests::test_clipboard` uses the desktop's clipboard and can fail
   when something else uses it at the same time.
 - Glass, `cargo test -p gpui --features test-support --lib bisim::tests::glass`:
@@ -820,6 +1149,110 @@ the font's identity (`bisim::run_size`):
   selection), a paragraph with sized runs wrapped at a width (rows within
   it but for a space hanging at a row's end, every caret position mapping
   back), and a sized font's metrics.
+- Smooth wheel scrolling: `cargo test -p gpui --features test-support --lib
+  bisim::tests::smooth_scroll`. `smooth_scroll.rs` checks the glide as the
+  wheel drives it, notches at their dispatch instants and frames at their
+  present times, against the reference model's numbers (a notch's frames,
+  push durations and ends by distance, the start and peak speed, bursts of
+  notches, a notch during a glide keeping the speed, a held notch, a
+  reverse notch, a notch after the end and after a stop, both axes, a late
+  notch, and where model time counts from). `bisim::tests::frame_clock`
+  checks the frame clock with a made-up timing source: the next vblank,
+  the reads it refuses, the read every 250 ms and a failed one, presents
+  that never go back, the counter's mapping onto `Instant`, and the glide
+  spec's tests 18 and 19 timed by it (the first frame shows one period
+  wherever the notch came; a notch between two frames starts at the frame
+  last shown). `smooth_scroll_div.rs` drives a window frame by frame (the
+  clock advanced, then `Window::simulate_next_frame`): a notch frame by
+  frame at 60 and 144 Hz (10 and 23 frames) and exactly on its target, the
+  distance whatever the line height, a page notch, a horizontal area,
+  notches adding up (settled on the 21st frame), a fling easing into the
+  end and a notch back, a reverse notch, what a settled glide leaves for
+  the next and what drops it, a fast spin moving exactly its notches with
+  acceleration off, on, or not set, what ends a glide
+  (`set_offset`, `scroll_to_bottom`, a `uniform_list`'s `scroll_to_item`, a
+  precise scroll), drawing the window again at a scale of 1.5 with and
+  without scroll layers not ending it, reduced motion, switching back to
+  `Instant`, Ctrl and precise scrolls passing through, nothing changing
+  without the global, a capture listener hearing each notch once, two
+  windows, the area or window gone, the trace, and a glide's frames
+  compositing the area's layer and drawing what a window without layers
+  draws (at scales of 2 and 1.5, for a div and a `uniform_list`, each notch
+  dispatched in the update of the frame after it, as a window draws them),
+  and the same with a wheel listener that notifies as GPUI Kit's scrollbar
+  does, whose counts it prints (see the cost under
+  [Smooth wheel scrolling](#smooth-wheel-scrolling)).
+  `smooth_scroll_list.rs` does the same for a `list` of rows the test gave
+  heights: a notch frame by frame at 60 and 144 Hz (upstream's list moves
+  60 px at once), the smooth wheel's distance and a page notch, the scroll handler
+  run once for each frame that moved and once for a notch into the edge
+  the list stands at (no glide), notches adding up and a notch back,
+  50 rows prepended during a glide keeping the shown row where it was
+  drawn, `remeasure` and `remeasure_items` not ending it, a notch up into
+  rows not measured yet going its whole way and a notch back over them
+  clamped, not eaten, a fling easing into the end of a measured list and a
+  small notch back held two frames by the leaving-edge hold, the same hold
+  at the end of a list that follows its tail, a notch back a few
+  pixels before a fling reaches either edge turning it around, each of the
+  nine writers ending a glide where it put the list, a list following its
+  tail at a scale of 1.5 and 144 Hz glided away and back while a row is
+  appended (it lands on the new end, still following), a bottom-aligned
+  list, reduced motion, Ctrl and precise scrolls, switching to `Instant`,
+  the list or window gone, the trace, what a settled glide leaves for the
+  next, wheel acceleration (off unless set: ten notches a frame apart over
+  a list 400 px high glide 1000 px, or 1095.5 px with it on, the reference
+  model's number), and a glide's frames compositing the
+  list's scroll layer and drawing what a window without layers draws, at
+  scales of 2 and 1.5. On every frame of the glides these two files draw
+  with and without scroll layers, they also check that the frame ran the
+  glide's tick alone (an animation frame asked for would add a callback),
+  was not a refresh and was drawn at most once, and that both windows hit
+  test alike. A notch of three lines over rows with hitboxes, hover held
+  as the app has it, draws 10 frames at 60 Hz and composites every one
+  after the two that promote the area or list (a promoted list every one;
+  a promoted div all but at most one, a repaint that by the policy's code
+  is a scroll showing what the layer had not painted of the test's 100 px
+  area, not traced), and a click after each frame reaches the row drawn
+  under it, the same row with layers as without. The windows drawn with
+  and without layers share the test's clock, so each glide there starts
+  after a pause longer than a spin's, for both to glide afresh.
+  `smooth_scroll_window.rs` checks what a glide does to its window: hover
+  held still under a still pointer through a glide of three notches (no
+  row's `on_hover` heard, in a div and in a list), the window drawn again
+  exactly once 110 ms after the glide settles, where the row under the
+  pointer hears it and the row it left hears that, a glide ended by code
+  while its notch's freeze still holds drawn again once by that notch's
+  timer, a pointer that moves during a glide hovering at once, and nothing
+  left once the last glide
+  settles, ends with its list or goes with its window (no next-frame
+  callback, no tick, no list in `LIVE_LISTS`), with a div and a list of one
+  window gliding at once and two windows gliding on their own.
+  `fast::layers::hover_freeze` times its freeze on the real clock and the
+  glides run on the test's, so these tests sleep 110 ms where a freeze must
+  run out. `cargo test -p gpui_windows --lib bisim::wheel_settings`: the
+  SET actions Windows sends for the wheel's lines and characters are seen,
+  other settings' are not, nor the GET actions.
+- Bisim Glide: `cargo test -p gpui --features test-support --lib
+  bisim::tests::glide`, in model seconds with no window. One notch's frames
+  at 60, 144 and 240 Hz, its speed and end, and other distances; exact
+  landing for 1 to 20 notches 8 to 300 ms apart; never back and never past
+  the target in random runs, with edges and finer wheels too; the speed
+  continuous at every carry; push and carry durations and settle times; a
+  brake, a catch, a brake cutting queued travel, and the chatter rule at 19
+  and 21 ms; the soft landing at an edge and a range shrinking under a
+  fast spin; no device pixel stepping back at 144 Hz at scales 1 to 1.75,
+  and as many pixel turns as the motion turns; the first frame whatever
+  the notch's phase, and a notch's time between two frames; the cadence
+  kept and dropped across glides, and kept by a retarget; the wheel rate
+  and acceleration (totals, a short pane, resets, a free spin under the
+  lead bound); finite values for plans of next to no time, tiny and huge
+  distances, and both axes at once. `tests/glide_reference.txt` holds 50
+  seeded random sequences (gaps of 1 to 300 ms, distances of 1/8 to 7
+  notches, edges, ranges that shrink, reversals, chatter, acceleration on
+  and off, fast spins that reach the lead bound) with a reference model's
+  positions every 10 ms: the glide gives
+  the same within 1e-6 px, and the same kind of plan at every notch. The
+  reference model is a scratch simulation kept outside this repository.
 - `cargo run --release --example bisim_run_size -p gpui`: messages as Bisim
   draws them, each before (every run at the text's size) and with inline
   code at 0.85 and the edited mark at 0.67, a wrapped one with every caret

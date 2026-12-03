@@ -37,7 +37,9 @@ impl WindowsSystemSettings {
 
     pub(crate) fn update(&self, wparam: usize) {
         match SYSTEM_PARAMETERS_INFO_ACTION(wparam as u32) {
-            SPI_GETWHEELSCROLLLINES | SPI_GETWHEELSCROLLCHARS => self.update_mouse_wheel_settings(),
+            _ if crate::bisim::wheel_settings::changed(wparam) => {
+                self.update_mouse_wheel_settings()
+            }
             _ => {}
         }
     }

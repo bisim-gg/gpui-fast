@@ -683,7 +683,6 @@ fn new_layer(key: LayerKey, frame: u64) -> Layer {
 
 /// What the scroll container `id` decided in the last frame drawn, if it
 /// was looked at in it.
-#[cfg(test)]
 pub(crate) fn last_decision(window: &Window, id: &GlobalElementId) -> Option<Decision> {
     let policy = &window.fast_layers.layers.get(id)?.policy;
     (policy.last_seen_frame + 1 == window.fast_layers.frame)

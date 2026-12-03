@@ -3499,6 +3499,14 @@ impl Interactivity {
             let fast_scroll_max =
                 crate::fast::layers::wheel::scroll_max(self, hitbox.bounds, style, window);
             let hitbox = hitbox.clone();
+            let bisim_wheel = crate::bisim::smooth_scroll::DivWheel::paint(
+                self,
+                &hitbox,
+                style,
+                &scroll_offset,
+                window,
+                _cx,
+            );
             let current_view = window.current_view();
             let subtrees = crate::fast::retained::enclosing_retained_subtrees(window);
             let fast_container = crate::fast::layers::invalidate::painted_container(window, self);
@@ -3535,6 +3543,16 @@ impl Interactivity {
                         }
                         _ => Pixels::ZERO,
                     };
+                    if crate::bisim::smooth_scroll::div_wheel(
+                        &bisim_wheel,
+                        event,
+                        (&mut delta_x, &mut delta_y),
+                        old_scroll_offset,
+                        window,
+                        cx,
+                    ) {
+                        return;
+                    }
                     if !allow_concurrent_scroll && !delta_x.is_zero() && !delta_y.is_zero() {
                         if delta_x.abs() > delta_y.abs() {
                             delta_y = Pixels::ZERO;

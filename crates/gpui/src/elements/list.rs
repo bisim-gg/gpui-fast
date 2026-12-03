@@ -357,6 +357,7 @@ impl ListState {
     ///
     /// Note that this will cause scroll events to be dropped until the next paint.
     pub fn reset(&self, element_count: usize) {
+        crate::bisim::smooth_scroll::list_jumped(self);
         let old_count = {
             let state = &mut *self.0.borrow_mut();
             crate::fast::dependencies::StateVersion::bump(&state.version);
@@ -564,6 +565,7 @@ impl ListState {
 
     /// Scroll the list by the given offset
     pub fn scroll_by(&self, distance: Pixels) {
+        crate::bisim::smooth_scroll::list_jumped(self);
         if distance == px(0.) {
             return;
         }
@@ -602,6 +604,7 @@ impl ListState {
     /// always show the bottom of the last item — even when that item is still
     /// growing (e.g. during streaming).
     pub fn scroll_to_end(&self) {
+        crate::bisim::smooth_scroll::list_jumped(self);
         let state = &mut *self.0.borrow_mut();
         crate::fast::layers::lists::note_scrolled_to_end(state);
         let item_count = state.items.summary().count;
@@ -616,6 +619,7 @@ impl ListState {
     /// scrolls back to the bottom. In `Normal` mode, no automatic
     /// following occurs.
     pub fn set_follow_mode(&self, mode: FollowMode) {
+        crate::bisim::smooth_scroll::list_jumped(self);
         if mode == FollowMode::Normal {
             self.pause_following_tail();
         }
@@ -677,6 +681,7 @@ impl ListState {
 
     /// Scroll the list to the given offset
     pub fn scroll_to(&self, mut scroll_top: ListOffset) {
+        crate::bisim::smooth_scroll::list_jumped(self);
         let state = &mut *self.0.borrow_mut();
         let scroll_start = crate::fast::dependencies::ListScrollStart::of(state);
         let item_count = state.items.summary().count;
@@ -695,6 +700,7 @@ impl ListState {
 
     /// Scroll the list to the given item, such that the item is fully visible.
     pub fn scroll_to_reveal_item(&self, ix: usize) {
+        crate::bisim::smooth_scroll::list_jumped(self);
         let state = &mut *self.0.borrow_mut();
         crate::fast::dependencies::StateVersion::bump(&state.version);
 
@@ -766,6 +772,7 @@ impl ListState {
     /// This will prevent the height reported to the scrollbar from changing during the drag
     /// as items in the overdraw get measured, and help offset scroll position changes accordingly.
     pub fn scrollbar_drag_started(&self) {
+        crate::bisim::smooth_scroll::list_jumped(self);
         let mut state = self.0.borrow_mut();
         crate::fast::dependencies::StateVersion::bump(&state.version);
         state.scrollbar_drag_start_height = Some(state.items.summary().height);
@@ -791,6 +798,7 @@ impl ListState {
 
     /// Set the offset from the scrollbar
     pub fn set_offset_from_scrollbar(&self, point: Point<Pixels>) {
+        crate::bisim::smooth_scroll::list_jumped(self);
         crate::fast::layers::invalidate::list_offset_set(&self.0.borrow().version);
         self.0.borrow_mut().set_offset_from_scrollbar(point);
     }
@@ -891,7 +899,7 @@ impl StateInner {
         scroll_top.item_ix..cursor.start().count + 1
     }
 
-    fn scroll(
+    pub(crate) fn scroll(
         &mut self,
         scroll_top: &ListOffset,
         height: Pixels,
@@ -1697,6 +1705,7 @@ impl Element for List {
             ) {
                 Ok(layout) => break layout,
                 Err(autoscroll_request) => {
+                    crate::bisim::smooth_scroll::list_jumped(&self.state);
                     state.set_scroll_anchor(Some(autoscroll_request));
                     autoscroll = false;
                 }
@@ -1738,9 +1747,13 @@ impl Element for List {
         let height = bounds.size.height;
         let scroll_top = prepaint.layout.scroll_top;
         let hitbox_id = prepaint.hitbox.id;
+        let bisim_wheel = crate::bisim::smooth_scroll::ListWheel::paint(&self.state, current_view);
         let mut accumulated_scroll_delta = ScrollDelta::default();
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
+                if crate::bisim::smooth_scroll::list_wheel(&bisim_wheel, event, window, cx) {
+                    return;
+                }
                 accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
                 let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
                 list_state.0.borrow_mut().scroll(

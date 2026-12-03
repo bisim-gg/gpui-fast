@@ -233,7 +233,9 @@ pub(crate) fn note_wheel(window: &mut Window, cx: &mut App, event: &ScrollEvent)
 pub(crate) fn frozen(window: &Window) -> bool {
     let freeze = &window.fast_layers.hover_freeze;
     freeze.last_wheel.is_some_and(|(at, position)| {
-        (freeze.fingers == Fingers::Scrolling || at.elapsed() < HOVER_FREEZE)
+        (freeze.fingers == Fingers::Scrolling
+            || at.elapsed() < HOVER_FREEZE
+            || crate::bisim::smooth_scroll::holds_hover(window))
             && position == window.mouse_position
     })
 }
