@@ -6,6 +6,64 @@ A performance-focused fork of [Zed's GPUI](https://gpui.rs) with incremental ren
 - **Scroll layers** reuse cached GPU tiles and list rows while scrolling, on macOS, Linux and Windows.
 - **Window composition** embeds native content while keeping GPUI menus, popovers and dialogs above it.
 
+## Right-to-left GPUI: Bisim's fork
+
+This branch (`bisim` of [bisim-gg/gpui-fast](https://github.com/bisim-gg/gpui-fast)) is the fork the
+[Bisim](https://bisim.gg) desktop app is built on. It adds what GPUI lacks for an app in Persian, Arabic, Hebrew,
+Urdu or any other right-to-left script, and stays a drop-in GPUI Fast otherwise. Every change, and why, is in
+[docs/bisim.md](docs/bisim.md).
+
+- **Bidirectional text** (Unicode UAX #9): each paragraph takes its own base direction (`dir="auto"`), or the one
+  an element forces (`.text_direction(TextDirection::Rtl)`); isolates, tabs, brackets and digits land where a
+  reader expects them.
+- **Caret, selection, wrapping and clicks** through mixed Persian and Latin text, and underlines and strikethroughs
+  in pieces where a line mixes directions.
+- **Right-to-left layout**: `window.set_layout_direction(LayoutDirection::Rtl)` mirrors a whole window, the way
+  rtlcss mirrors a stylesheet, so app code written left to right reads right to left; `.rtl()` and `.ltr()` do the
+  same for one subtree. Popovers, menus and anchored elements follow.
+- **Letters placed right** (Windows): right-to-left runs are placed by HarfBuzz, since DirectWrite counted some
+  fonts' kerning twice (Vazirmatn's letters after ر, ز and ژ crowded the next one).
+- **The app's own fonts as fallbacks** (Windows): an embedded Persian font draws Persian inside a Latin UI font,
+  instead of Segoe UI.
+
+Opt-in extras that only change anything when an app asks for them: a glass material (`Glass`, a blur of what is
+behind an element), a text run in a size of its own (`Font::size_adjust`, inline code inside a line), and tooltips
+above the pointer (`cx.set_global(TooltipPlacement::AbovePointer)`).
+
+The text and layout work lives in GPUI itself and is meant for every platform, but it has been used and tested on
+Windows only; the HarfBuzz placement, the font fallbacks and run sizes are Windows only.
+
+### Using it
+
+The same `[patch.crates-io]` as [compat/README.md](compat/README.md), pointed at this branch:
+
+```toml
+[patch.crates-io]
+gpui-pre = { git = "https://github.com/bisim-gg/gpui-fast", branch = "bisim" }
+gpui-pre-platform = { git = "https://github.com/bisim-gg/gpui-fast", branch = "bisim" }
+gpui-pre-macros = { git = "https://github.com/bisim-gg/gpui-fast", branch = "bisim" }
+gpui-pre-sum-tree = { git = "https://github.com/bisim-gg/gpui-fast", branch = "bisim" }
+gpui-fast = { git = "https://github.com/bisim-gg/gpui-fast", branch = "bisim" }
+gpui-fast-platform = { git = "https://github.com/bisim-gg/gpui-fast", branch = "bisim" }
+gpui-fast-web = { git = "https://github.com/bisim-gg/gpui-fast", branch = "bisim" }
+# and gpui-pre-web / gpui-pre-reqwest-client when the graph has them
+```
+
+On [GPUI Kit](https://github.com/longbridge/gpui-kit), use Bisim's GPUI Kit fork too
+([bisim-gg/gpui-kit](https://github.com/bisim-gg/gpui-kit), branch `bisim`, its `BISIM.md`): its text box, selection
+and arrow keys follow each paragraph's direction. GPUI Kit has a right-to-left model of its own
+(`gpui_base::LayoutDirection`). Use one of the two, never both, or the window is mirrored twice and comes out left
+to right: either this fork's window direction (an app written with physical styles, as Bisim's) or GPUI Kit's own.
+The GPUI Kit fork turns its own off by itself in a window this fork mirrors.
+
+### برای برنامه‌نویس‌های فارسی‌زبان
+
+این شاخه، GPUI را برای برنامه‌های فارسی (و هر زبان راست‌به‌چپ) آماده می‌کند: متن دوجهته با جهت هر پاراگراف، مکان‌نما
+و انتخاب و شکستن خط درست در متن فارسی و انگلیسیِ درهم، قرینه شدن کل پنجره با `set_layout_direction`، و روی ویندوز
+چیدن حروف با HarfBuzz و استفاده از فونت خود برنامه (مثلاً وزیرمتن) برای حروف فارسی. شیشه، اندازهٔ جدای متن و جای
+راهنمای بالای نشانگر اختیاری‌اند و فقط وقتی روشن می‌شوند که برنامه بخواهد. اگر از GPUI Kit استفاده می‌کنید، فورک
+آن را هم بردارید و فقط یکی از دو حالت راست‌به‌چپ را روشن کنید. جزئیات: [docs/bisim.md](docs/bisim.md).
+
 ## Performance vs GPUI
 
 The `gpui_perf` showcase is a component gallery written the way GPUI Kit's is: a sidebar of 243 pages, a 5,000-row data table, a list of 5,000 messages, and a trading workspace that a stream of quotes updates. Built once on GPUI Fast and once on upstream GPUI (the `gpui-pre` 0.3.7 snapshot), scrolling at 32 px a frame, at up to 144 frames per second on Linux, release builds. Main-thread CPU per frame (median) and the CPU of the whole process (100% = one core):
