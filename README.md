@@ -1,41 +1,46 @@
 # GPUI Fast
 
+> [!NOTE]
+> This is the `bisim` branch of [bisim-gg/gpui-fast](https://github.com/bisim-gg/gpui-fast), which adds complete
+> right-to-left support for Persian, Arabic, Urdu and other right-to-left scripts. See
+> [Right-to-left support](#right-to-left-support).
+
 A performance-focused fork of [Zed's GPUI](https://gpui.rs) with incremental rendering and native window composition. [v0.1.0](https://github.com/longbridge/gpui-fast/releases/tag/v0.1.0) is available on crates.io. The project remains experimental.
 
 - **Retained Mode** reuses unchanged views, layout nodes and text measurements.
 - **Scroll layers** reuse cached GPU tiles and list rows while scrolling, on macOS, Linux and Windows.
 - **Window composition** embeds native content while keeping GPUI menus, popovers and dialogs above it.
 
-## Right-to-left GPUI: Bisim's fork
+## Right-to-left support
 
-This branch (`bisim` of [bisim-gg/gpui-fast](https://github.com/bisim-gg/gpui-fast)) is the fork the
-[Bisim](https://bisim.gg) desktop app is built on. It adds what GPUI lacks for an app in Persian, Arabic, Hebrew,
-Urdu or any other right-to-left script, and stays a drop-in GPUI Fast otherwise. Every change, and why, is in
-[docs/bisim.md](docs/bisim.md).
+This is the `bisim` branch of [bisim-gg/gpui-fast](https://github.com/bisim-gg/gpui-fast), maintained by
+[Bisim](https://bisim.gg). It extends GPUI Fast with complete right-to-left support for applications in Persian,
+Arabic, Urdu and other right-to-left scripts. Everything else stays GPUI Fast: existing applications build and
+behave as before unless they opt in.
 
-- **Bidirectional text** (Unicode UAX #9): each paragraph takes its own base direction (`dir="auto"`), or the one
-  an element forces (`.text_direction(TextDirection::Rtl)`); isolates, tabs, brackets and digits land where a
-  reader expects them.
-- **Caret, selection, wrapping and clicks** through mixed Persian and Latin text, and underlines and strikethroughs
-  in pieces where a line mixes directions.
-- **Right-to-left layout**: `window.set_layout_direction(LayoutDirection::Rtl)` mirrors a whole window, the way
-  rtlcss mirrors a stylesheet, so app code written left to right reads right to left; `.rtl()` and `.ltr()` do the
-  same for one subtree. Popovers, menus and anchored elements follow.
-- **Letters placed right** (Windows): right-to-left runs are placed by HarfBuzz, since DirectWrite counted some
-  fonts' kerning twice (Vazirmatn's letters after ر, ز and ژ crowded the next one).
-- **The app's own fonts as fallbacks** (Windows): an embedded Persian font draws Persian inside a Latin UI font,
-  instead of Segoe UI.
+### Features
 
-Opt-in extras that only change anything when an app asks for them: a glass material (`Glass`, a blur of what is
-behind an element), a text run in a size of its own (`Font::size_adjust`, inline code inside a line), and tooltips
-above the pointer (`cx.set_global(TooltipPlacement::AbovePointer)`).
+| Area | What it provides |
+| --- | --- |
+| Bidirectional text | Unicode Bidirectional Algorithm (UAX #9), per-paragraph base direction (equivalent to HTML `dir="auto"`) and an explicit override with `.text_direction(TextDirection::Rtl)`; isolates, tabs, brackets and numbers resolved as in a browser |
+| Text editing | Caret movement, selection, line wrapping and hit testing across mixed-direction text; decorations split where a line changes direction |
+| Layout mirroring | `window.set_layout_direction(LayoutDirection::Rtl)` mirrors an entire window, so a layout written left to right renders right to left; `.rtl()` and `.ltr()` apply the same to a subtree; popovers, menus and anchored elements follow |
+| Glyph positioning (Windows) | Right-to-left runs positioned with HarfBuzz, correcting kerning that DirectWrite applies twice for some fonts |
+| Font fallback (Windows) | Fonts embedded by the application are used as fallbacks before system fonts |
 
-The text and layout work lives in GPUI itself and is meant for every platform, but it has been used and tested on
-Windows only; the HarfBuzz placement, the font fallbacks and run sizes are Windows only.
+### Optional features
 
-### Using it
+These change nothing unless an application enables them.
 
-The same `[patch.crates-io]` as [compat/README.md](compat/README.md), pointed at this branch:
+| Feature | API |
+| --- | --- |
+| Glass material: a blurred view of the content behind an element | `Glass`, `GlassStyled` |
+| A text run at its own size within a line, such as inline code | `Font::size_adjust` |
+| Tooltips above the pointer instead of at its corner | `cx.set_global(TooltipPlacement::AbovePointer)` |
+
+### Installation
+
+Patch the GPUI crates with this branch, as described in [compat/README.md](compat/README.md):
 
 ```toml
 [patch.crates-io]
@@ -46,23 +51,32 @@ gpui-pre-sum-tree = { git = "https://github.com/bisim-gg/gpui-fast", branch = "b
 gpui-fast = { git = "https://github.com/bisim-gg/gpui-fast", branch = "bisim" }
 gpui-fast-platform = { git = "https://github.com/bisim-gg/gpui-fast", branch = "bisim" }
 gpui-fast-web = { git = "https://github.com/bisim-gg/gpui-fast", branch = "bisim" }
-# and gpui-pre-web / gpui-pre-reqwest-client when the graph has them
+# also gpui-pre-web and gpui-pre-reqwest-client, if your dependency graph includes them
 ```
 
-On [GPUI Kit](https://github.com/longbridge/gpui-kit), use Bisim's GPUI Kit fork too
-([bisim-gg/gpui-kit](https://github.com/bisim-gg/gpui-kit), branch `bisim`, its `BISIM.md`): its text box, selection
-and arrow keys follow each paragraph's direction. GPUI Kit has a right-to-left model of its own
-(`gpui_base::LayoutDirection`). Use one of the two, never both, or the window is mirrored twice and comes out left
-to right: either this fork's window direction (an app written with physical styles, as Bisim's) or GPUI Kit's own.
-The GPUI Kit fork turns its own off by itself in a window this fork mirrors.
+Then set the direction of each window:
 
-### برای برنامه‌نویس‌های فارسی‌زبان
+```rust
+window.set_layout_direction(LayoutDirection::Rtl);
+```
 
-این شاخه، GPUI را برای برنامه‌های فارسی (و هر زبان راست‌به‌چپ) آماده می‌کند: متن دوجهته با جهت هر پاراگراف، مکان‌نما
-و انتخاب و شکستن خط درست در متن فارسی و انگلیسیِ درهم، قرینه شدن کل پنجره با `set_layout_direction`، و روی ویندوز
-چیدن حروف با HarfBuzz و استفاده از فونت خود برنامه (مثلاً وزیرمتن) برای حروف فارسی. شیشه، اندازهٔ جدای متن و جای
-راهنمای بالای نشانگر اختیاری‌اند و فقط وقتی روشن می‌شوند که برنامه بخواهد. اگر از GPUI Kit استفاده می‌کنید، فورک
-آن را هم بردارید و فقط یکی از دو حالت راست‌به‌چپ را روشن کنید. جزئیات: [docs/bisim.md](docs/bisim.md).
+### Using it with GPUI Kit
+
+Use the matching GPUI Kit fork, [bisim-gg/gpui-kit](https://github.com/bisim-gg/gpui-kit) (branch `bisim`), which
+adapts the text input, selection, keyboard navigation and menus to bidirectional text. Its
+[BISIM.md](https://github.com/bisim-gg/gpui-kit/blob/bisim/BISIM.md) has the complete dependency block.
+
+GPUI Kit has a right-to-left mode of its own. Enable either that mode or window mirroring, not both; the GPUI Kit
+fork disables its own mode automatically in a window that is mirrored.
+
+### Platform support
+
+The text and layout changes are part of GPUI and are designed for every platform, but they are developed and tested
+on Windows. HarfBuzz glyph positioning, application font fallback and run sizes are currently Windows only.
+
+### Documentation
+
+[docs/bisim.md](docs/bisim.md) describes every change, the reasoning behind it, the files it touches and its tests.
 
 ## Performance vs GPUI
 

@@ -31,8 +31,8 @@ prints Persian test strings, which the console's code page cannot.
 
 - **DirectWrite right-to-left runs** (Zed PR #67281, open upstream, which
   supersedes #57237): each glyph is placed from the run's baseline origin and
-  bidi level and mapped to its cluster's byte index in any order, so Persian,
-  Arabic and Hebrew runs are no longer drawn reversed.
+  bidi level and mapped to its cluster's byte index in any order, so Persian
+  and Arabic runs are no longer drawn reversed.
 - **Paragraph direction** (`bisim::bidi`): a paragraph whose first strong
   character is right to left (UAX #9 P2 and P3, HTML's `dir="auto"`) is shaped
   with a right-to-left base direction on every platform, by shaping it inside a
