@@ -837,8 +837,8 @@ cx.set_global(gpui::WheelAcceleration::On);
   in the period the notch came. Then it eases out, and one notch is done
   166 ms after it came.
 - **100 px a notch.** Windows' default of three lines moves 100 px,
-  whatever the area's line height. Notches one way add up exactly: ten
-  land on 1000 px, never a fraction off.
+  whatever the area's line height. With acceleration off, notches one way
+  add up exactly: ten land on 1000 px, never a fraction off.
 - **A quick spin carries smoothly.** A notch during a glide takes it on
   from its own speed and acceleration, so the speed never jumps from one
   notch to the next, and it lasts the time between notches plus 100 ms,
@@ -847,12 +847,14 @@ cx.set_global(gpui::WheelAcceleration::On);
 - **A reversal stops at once.** A notch against a fast glide starts
   slowing it in the frame it comes, and the glide stands still within
   80 ms, without flying on to where it was going. A notch back soon after
-  a single notch turns the glide in one smooth curve. A notch back within
-  20 ms of one forward is the wheel's own chatter, and is simply added.
+  a single notch turns the glide back at once, in a single turn. A notch
+  back within 20 ms of one forward is the wheel's own chatter, and is
+  simply added.
 - **Edges are reached softly.** A target never lies past where the
-  content can go, and a fast glide that an edge cuts short lasts at least
-  280 ms and arrives with no speed: nothing passes the edge or bounces
-  back from it.
+  content can go, and a fast glide that an edge cuts short eases into it
+  over at least 280 ms (sooner only when the edge is too close to reach
+  that slowly without passing it), arriving with no speed: nothing passes
+  the edge or bounces back from it.
 - **Frames land on the screen's refresh grid.** Each frame shows where the
   glide is when that frame reaches the screen, not when it is built, so
   the steps are even at 60, 144 or 240 Hz. On Windows the grid is the
@@ -1105,18 +1107,20 @@ frame's present time).
   starts from the glide's own speed and acceleration, so the speed never
   steps, and lasts the mean of the last four gaps between notches plus
   100 ms, 140 to 220 ms. A catch, for a target behind the motion, makes one
-  smooth turn. A brake, for a notch against a fast glide, stops it within
+  turn: its speed steps as the notch comes. A brake, for a notch against a
+  fast glide, stops it within
   80 ms without turning, the target cut to where that brake reaches. A
   notch whose target the range moves behind the glide is a catch, not a
   brake.
 - **Chatter, slow rolls, edges.** A notch back within 20 ms of a notch
   forward is the wheel's chatter: it is added, and brakes nothing. A slow
   roll's pace stretches its pushes up to 280 ms, and a carry into a target
-  an edge cut lasts at least 280 ms, so a fling lands softly.
+  an edge cut lasts at least 280 ms, so a fling lands softly, unless it is
+  too close to the edge to take that long without passing it.
 - **Exact.** No plan passes its target, and none but a catch, in its one
-  turn, moves away from it. N notches land exactly on N times the notch: a
-  plan is done once it stays within 0.25 px of its target, and is then
-  exactly there.
+  turn, moves away from it. Notches one way land exactly on the sum of
+  their distances (N times 100 px with acceleration off): a plan is done
+  once it stays within 0.25 px of its target, and is then exactly there.
 - **Time.** `Glide::notch` and `Glide::sample` map the clock onto model
   time. The first sample sets it so that the first frame shows a whole
   frame period of motion (14.7 px at 60 Hz for a notch of 100 px), whenever
@@ -1175,11 +1179,11 @@ The feel, in `crates/gpui/src/bisim/glide.rs`:
 | `T_PLUS` | 100 ms | how much longer than the time between notches a carry lasts: more keeps a slow spin moving between notches, less lets it pause |
 | `T_LO`, `T_HI` | 140, 220 ms | the shortest and the longest carry: how soon a fast spin may end, how long a slow one may coast |
 | `T_SLOW` | 280 ms | the longest a slow roll's pace may stretch a push |
-| `T_EDGE` | 280 ms | the shortest carry into a target an edge cut: how softly a fling lands |
+| `T_EDGE` | 280 ms | the shortest carry into a target an edge cut, unless the edge is too close to take that long without passing it: how softly a fling lands |
 | `T_BRAKE` | 80 ms | the longest a notch against a fast glide takes to stop it |
 | `B_MAX` | 4 | the fastest start a plan may take; a plan that starts at it only slows down |
 | `DEBOUNCE` | 20 ms | a notch back sooner than this after the last one is the wheel's chatter: added, braking nothing |
-| `GAP` | 400 ms | a pause longer than this ends a spin; also how long a settled glide's memory is kept |
+| `GAP` | 400 ms | a pause longer than this ends a spin; also how long after its last notch a settled glide's memory lasts (`Memory::expired`) |
 | `CADENCE` | 4 | how many of the last gaps between notches the pace is the mean of |
 | `V_REST` | 1 px/s | slower than this a glide counts as still, and a notch back does not brake it |
 | `SETTLE` | 0.25 px | how close to its target a plan must stay to be done; the last frame covers the rest |
