@@ -289,19 +289,18 @@ impl Track {
     }
 
     /// The distance of a notch of `distance` on each axis, `detents` notches
-    /// of the wheel, over an area `viewport` long on each axis: under
-    /// [`WheelAcceleration::On`], times the wheel's rate multiplier, but
-    /// adding no distance while the target leads by 1.5 viewports. Returns
-    /// it and the multiplier taken on its longer axis.
+    /// of the wheel (given only under [`WheelAcceleration::On`]), over an
+    /// area `viewport` long on each axis: times the wheel's rate multiplier,
+    /// but adding no distance while the target leads by 1.5 viewports.
+    /// Returns it and the multiplier taken on its longer axis.
     fn accelerate(
         &mut self,
         distance: Point<f64>,
         detents: f64,
         viewport: Point<f64>,
         now: Instant,
-        cx: &App,
     ) -> (Point<f64>, f64) {
-        if !accelerated(cx) || detents == 0. {
+        if detents == 0. {
             return (distance, 1.);
         }
         let multiplier = self.rate.multiplier(now, detents);
@@ -327,8 +326,12 @@ impl Track {
 
 /// A notch's wheel detents, signed by the way it scrolls: its lines over the
 /// lines a notch scrolls, so a notch is one detent whatever that setting is.
-/// None for a notch that means a page, which is not accelerated.
+/// None while the app has not turned acceleration on (the setting is then
+/// not read), and for a notch that means a page, which is not accelerated.
 fn detents(lines: Point<f64>, cx: &App) -> Option<f64> {
+    if !accelerated(cx) {
+        return None;
+    }
     let lines = if lines.x.abs() > lines.y.abs() {
         lines.x
     } else {
@@ -637,7 +640,7 @@ pub(crate) fn div_wheel(
         painted.viewport.height.to_f64(),
     );
     let (delta, multiplier) = match detents(lines, cx) {
-        Some(detents) => track.accelerate(distance, detents, viewport, now, cx),
+        Some(detents) => track.accelerate(distance, detents, viewport, now),
         None => (distance, 1.),
     };
     let Sink::Div(div) = &track.sink else {
@@ -1293,7 +1296,6 @@ pub(crate) fn list_wheel(
             detents,
             point(0., room.height.to_f64()),
             now,
-            cx,
         ),
         None => (point(0., distance), 1.),
     };
