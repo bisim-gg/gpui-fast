@@ -28,6 +28,7 @@ etagere.workspace = true
 futures.workspace = true
 gpui.workspace = true
 gpui_util.workspace = true
+harfrust = "0.5"
 image.workspace = true
 itertools.workspace = true
 log.workspace = true

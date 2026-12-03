@@ -597,6 +597,7 @@ impl DirectWriteState {
                 runs: &mut runs,
                 layout: &text_layout,
                 width: 0.0,
+                rtl: crate::bisim::shape::NotedRuns::default(),
             };
             text_layout.Draw(
                 Some((&raw mut renderer_context).cast::<c_void>().cast_const()),
@@ -604,6 +605,7 @@ impl DirectWriteState {
                 0.0,
                 0.0,
             )?;
+            crate::bisim::shape::reshape(std::mem::take(&mut renderer_context.rtl), renderer_context.runs, text, |ix| renderer_context.index_converter.utf8_ix_for_utf16_ix(ix));
             let width = px(renderer_context.width);
 
             Ok(LineLayout {
@@ -1209,6 +1211,7 @@ struct RendererContext<'t, 'a, 'b> {
     runs: &'b mut Vec<ShapedRun>,
     layout: &'b IDWriteTextLayout,
     width: f32,
+    rtl: crate::bisim::shape::NotedRuns,
 }
 
 #[allow(non_snake_case)]
@@ -1423,6 +1426,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
             });
             context.width = context.width.max(run_right);
             context.runs.push(ShapedRun { font_id, glyphs });
+            crate::bisim::shape::note(&mut context.rtl, context.runs.len() - 1, font_face, font_id, glyphrun, desc, baselineoriginx);
         }
         Ok(())
     }

@@ -166,6 +166,28 @@ prints Persian test strings, which the console's code page cannot.
   strong character (digits, punctuation) starts where the layout does.
   `TextAlign::Right` is the end of the layout direction and mirrors to the
   left in a right-to-left subtree.
+- **Right-to-left runs placed by HarfBuzz** (`gpui_windows::bisim::shape`,
+  Windows only; harfrust 0.5, MIT, already in the tree through cosmic-text):
+  DirectWrite counted some of a font's kerning twice in a right-to-left run,
+  once in a glyph's advance and once more as its offset. In Vazirmatn the
+  letter after ر, ز or ژ sat about 1.5 px toward it and as far from the
+  letter it joins, so the join showed a cut (seen in "رمز" against Chrome,
+  which shapes with HarfBuzz; the advances agreed and only the offset was
+  extra). DirectWrite still lays the line out (runs, fallback fonts, levels,
+  metrics) and keeps its glyphs in left-to-right runs. Each right-to-left run
+  it draws is noted, and after `Draw` the runs that continue one another
+  (same face and size and level, the text and the place of one following the
+  other: DirectWrite hands a word over in pieces, down to one glyph a run, and
+  a piece shaped alone takes its isolated form) are shaped together by
+  HarfBuzz with the line around them as context, right-aligned where
+  DirectWrite put them, in the place of their runs. DirectWrite's glyphs stay
+  when the face cannot be read, is simulated, variable or a colour font,
+  HarfBuzz finds no glyph for a visible character, or the widths differ (the
+  neighbouring runs were placed by DirectWrite's). Faces are read through
+  their file loader and kept per thread with the face held, so a face's
+  address names it alone. Test: `a_kerned_persian_word_is_placed_as_harfbuzz_places_it`
+  and `marks_are_placed_as_harfbuzz_places_them`, which read Vazirmatn from
+  Bisim's app beside this repository (or `BISIM_FONTS_DIR`) and skip without it.
 - **The app's fonts as fallbacks** (`gpui_windows::bisim::app_fonts`, Windows
   only): DirectWrite draws a character the chosen font lacks in a fallback
   font, and upstream looks `Font::fallbacks` up among the system's fonts
@@ -259,6 +281,8 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui_windows/src/direct_write.rs`, run sizes | `layout_line_without_separators` takes each run's face from `bisim::run_size::face`, its size from `bisim::run_size::size`, sizes the first run once the line's metrics are read (`size_first_run`) and raises them for a larger run (`grown_metrics`); `bisim_sizes_runs` is `true` | DirectWrite lays a run out in its own size |
 | `crates/gpui/Cargo.toml` | `unicode-bidi` dependency (already a workspace dependency of `gpui_wgpu`) | UAX #9 |
 | `crates/gpui_windows/src/direct_write.rs`, `select_and_cache_font` | one line after the font is found: `bisim::app_fonts::with_app_fallbacks` | the app's fonts as fallbacks |
+| `crates/gpui_windows/src/direct_write.rs`, `RendererContext`, `DrawGlyphRun`, `layout_line_without_separators` | a field `rtl: bisim::shape::NotedRuns`; one line after a run's glyphs are pushed: `bisim::shape::note`; one line after `Draw`: `bisim::shape::reshape` | right-to-left runs placed by HarfBuzz |
+| `crates/gpui_windows/Cargo.toml` | `harfrust = "0.5"` | right-to-left runs placed by HarfBuzz |
 | `crates/gpui_windows/src/gpui_windows.rs` | `mod bisim;` | the app's fonts as fallbacks; tests against DirectWrite |
 | `crates/gpui/src/style.rs`, glass | `Style::glass` (`#[refineable]`, a `bisim::glass::Glass`) and its default; `GlassRefinement` in the import list (the `Refineable` derive names a field's refinement by the last segment of its type's path, so it has to be in scope); `Style::paint` calls `bisim::glass::capture` before `paint_drop_shadows` and `bisim::glass::composite` after it | glass, read before the element's own shadow and drawn under its background |
 | `crates/gpui/src/gpui.rs`, glass | `pub use` of `bisim::glass`'s public types and, `#[doc(hidden)]`, of what renderers read | public API |
