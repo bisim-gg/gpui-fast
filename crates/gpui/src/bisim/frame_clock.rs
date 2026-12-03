@@ -199,3 +199,25 @@ fn shifted(at: Instant, nanos: i128) -> Instant {
     };
     moved.unwrap_or(at)
 }
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::compositor;
+    use scheduler::Instant;
+
+    /// The compositor's vblanks as this desktop gives them, read once: a
+    /// read that makes sense, its next vblank within a period of now. A
+    /// session with no desktop (a service's) gives none.
+    #[test]
+    fn the_compositor_gives_vblanks_that_make_sense() {
+        let Some(grid) = compositor() else {
+            eprintln!("no compositor timing in this session");
+            return;
+        };
+        let now = Instant::now();
+        assert!(grid.holds(now), "{grid:?}");
+        let next = grid.next(now);
+        assert!(next > now && next <= now + grid.period, "{grid:?}");
+        eprintln!("compositor period {:?}", grid.period);
+    }
+}
