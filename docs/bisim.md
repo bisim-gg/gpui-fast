@@ -1162,7 +1162,10 @@ already has from the workspace, so no crate or feature was added.
   that never go back, the counter's mapping onto `Instant`, and the glide
   spec's tests 18 and 19 timed by it (the first frame shows one period
   wherever the notch came; a notch between two frames starts at the frame
-  last shown). `smooth_scroll_div.rs` drives a window frame by frame (the
+  last shown). On Windows, a test at the bottom of `frame_clock.rs` reads
+  the compositor once on the machine it runs on: a read that makes sense,
+  its next vblank within a period (none in a session with no desktop).
+  `smooth_scroll_div.rs` drives a window frame by frame (the
   clock advanced, then `Window::simulate_next_frame`): a notch frame by
   frame at 60 and 144 Hz (10 and 23 frames) and exactly on its target, the
   distance whatever the line height, a page notch, a horizontal area,
