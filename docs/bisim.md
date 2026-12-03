@@ -203,14 +203,17 @@ prints Persian test strings, which the console's code page cannot.
   line; Inter's ascent less its descent is its capital height, so a
   capital-letter label is centred exactly. While the app has loaded no
   font, upstream's fallback stays.
-- **Where a tooltip stands** (`bisim::tooltip`, ours): above the pointer and
-  centred on it, 10 px above its tip, or 24 px under it (past the arrow) when
-  there is no room above, always 4 px inside the window. Upstream puts its
-  corner a pixel below and right of the pointer, where it covered the
-  control beside the one it names (the next tile of Bisim's server rail, the
-  edge of a toolbar) and the arrow covered its first letters. Discord's
-  tooltips stand above what they name; the pointer stands in for the
-  element, whose bounds a tooltip request does not carry.
+- **Where a tooltip stands** (`bisim::tooltip`, ours, opt-in): upstream's
+  placement unless an app sets the `TooltipPlacement` global to
+  `AbovePointer` (Bisim's app does): then above the pointer and centred on
+  it, 10 px above its tip, or 24 px under it (past the arrow) when there is
+  no room above, always 4 px inside the window. Upstream puts its corner a
+  pixel below and right of the pointer, where it covered the control beside
+  the one it names (the next tile of Bisim's server rail, the edge of a
+  toolbar) and the arrow covered its first letters. Discord's tooltips stand
+  above what they name; the pointer stands in for the element, whose bounds
+  a tooltip request does not carry. It is a matter of taste, not of
+  right-to-left text, so an app gets upstream's unless it asks.
 
 ## New public API
 
@@ -236,6 +239,9 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
 - `Style::direction: LayoutDirection` (the direction an element lays its
   children out in, resolved from the text style when its style is computed),
   and `StyleRefinement::direction`.
+- `gpui::TooltipPlacement { AtPointer, AbovePointer }`, a global
+  (`cx.set_global(TooltipPlacement::AbovePointer)`); `AtPointer`,
+  upstream's, is the default.
 - `Font::size_adjust(scale)`: the font drawn at `scale` times the size of the
   text it is in, for a run in a size of its own ([Run sizes](#run-sizes)).
   Hidden from the docs, for platform crates: `gpui::bisim_sized_face` and
@@ -291,7 +297,7 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui_windows/src/fast/occlusion.rs` | `Occlusion::of` takes its occluders from `bisim::glass::occluders` | overdraw culling keeps what glass reads |
 | `crates/gpui_windows/src/fast/partial.rs` | `Partial::frame` passes the plan through `bisim::glass::widen`; `tidy` and `MAX_DAMAGE` are `pub(crate)` for it | partial redraw draws a glass again when anything under it changes |
 | `script/check-upstream`, `script/upstream-allowlist` | `bisim/` treated as `fast/`, `bisim` hooks counted apart; an allow-list entry for `styled.rs` | the check reports only the ported pull requests |
-| `crates/gpui/src/window.rs`, tooltips | `prepaint_tooltip` takes the tooltip's bounds from `bisim::tooltip::place` after upstream's | a tooltip stands above the pointer, centred, or under it without room above (Discord's), not on the control beside |
+| `crates/gpui/src/window.rs`, tooltips | `prepaint_tooltip` hands upstream's bounds to `bisim::tooltip::place`, which keeps them or, with `TooltipPlacement::AbovePointer`, puts the tooltip above the pointer | an app can have a tooltip stand above the pointer, centred, or under it without room above (Discord's), not on the control beside |
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
 
 New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,

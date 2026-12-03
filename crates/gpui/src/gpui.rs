@@ -131,6 +131,7 @@ pub use bisim::glass::{
 #[doc(hidden)]
 pub use bisim::run_size::sized_face as bisim_sized_face;
 pub use bisim::text_direction::TextDirection;
+pub use bisim::tooltip::TooltipPlacement;
 pub use color::*;
 pub use element::*;
 pub use elements::*;

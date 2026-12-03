@@ -4307,8 +4307,13 @@ impl Window {
                 }
             }
 
-            let tooltip_bounds =
-                crate::bisim::tooltip::place(mouse_position, tooltip_size, self.viewport_size());
+            let tooltip_bounds = crate::bisim::tooltip::place(
+                tooltip_bounds,
+                mouse_position,
+                tooltip_size,
+                self.viewport_size(),
+                cx,
+            );
 
             // It's possible for an element to have an active tooltip while not being painted (e.g.
             // via the `visible_on_hover` method). Since mouse listeners are not active in this
