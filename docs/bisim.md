@@ -1,4 +1,4 @@
-# Bisim's changes: right-to-left text, layout and fonts, run sizes, and glass
+# Bisim's changes: right-to-left text, layout and fonts, run sizes, glass, and the smooth wheel
 
 Bisim (بی‌سیم) is a chat app whose first language is Persian. Its fork of
 gpui-fast adds what GPUI lacks for that: bidirectional text (Unicode UAX #9)
@@ -6,11 +6,14 @@ and right-to-left layout. This page lists every file of gpui-fast that the
 fork changes and why, so that merging gpui-fast (and through it Zed) knows
 where the conflicts will be. It also adds a glass material, an element's
 background showing what is painted behind it blurred, as iOS draws its
-controls ("Liquid Glass"); see [Glass](#glass); and a text run in a size of
-its own, smaller inline code inside a line; see [Run sizes](#run-sizes). It follows gpui-fast's own rule for `fast/`
-(`docs/upstream-sync.md`): Bisim's code lives in `crates/<crate>/src/bisim/`,
-one file per topic, and files we share with upstream only call into it,
-naming it by its full path (`crate::bisim::bidi::...`).
+controls ("Liquid Glass"); see [Glass](#glass); a text run in a size of
+its own, smaller inline code inside a line; see [Run sizes](#run-sizes);
+and a mouse wheel that glides, on Bisim's own motion model, Bisim Glide;
+see [Smooth wheel scrolling](#smooth-wheel-scrolling). It follows
+gpui-fast's own rule for `fast/` (`docs/upstream-sync.md`): Bisim's code
+lives in `crates/<crate>/src/bisim/`, one file per topic, and files we
+share with upstream only call into it, naming it by its full path
+(`crate::bisim::bidi::...`).
 
 Where it differs from gpui-fast's rules: porting Zed's pull requests changes
 upstream code in place (`direct_write.rs`, `line.rs`, `line_layout.rs`), and
@@ -816,14 +819,52 @@ Upstream moves a scroll area by a notch's whole distance in the event that
 brings it: Windows' three lines times the area's line height (72 px at
 Bisim's rem of 15), in one frame. With
 `cx.set_global(WheelScrolling::Smooth)` a notch moves 100 px and glides
-there on Bisim Glide (`bisim::smooth_scroll`, `bisim::glide`,
-`bisim::frame_clock`); without it nothing changes.
+there on Bisim Glide, Bisim's own motion model for the wheel
+(`bisim::smooth_scroll`, `bisim::glide`, `bisim::frame_clock`); without it
+nothing changes.
 
 ```rust
 cx.set_global(gpui::WheelScrolling::Smooth);
 // Optional, off by default: a fast spin moves farther per notch.
 cx.set_global(gpui::WheelAcceleration::On);
 ```
+
+**What a hand feels.**
+
+- **The notch moves at once.** A glide starts already moving, not from
+  rest, and the first frame after a notch shows a whole frame period of
+  motion: 14.7 px of a 100 px notch at 60 Hz, 5.7 px at 144 Hz, whenever
+  in the period the notch came. Then it eases out, and one notch is done
+  166 ms after it came.
+- **100 px a notch.** Windows' default of three lines moves 100 px,
+  whatever the area's line height. Notches one way add up exactly: ten
+  land on 1000 px, never a fraction off.
+- **A quick spin carries smoothly.** A notch during a glide takes it on
+  from its own speed and acceleration, so the speed never jumps from one
+  notch to the next, and it lasts the time between notches plus 100 ms,
+  so a steady spin does not stop between notches. A slow roll keeps its
+  pace from one glide to the next.
+- **A reversal stops at once.** A notch against a fast glide starts
+  slowing it in the frame it comes, and the glide stands still within
+  80 ms, without flying on to where it was going. A notch back soon after
+  a single notch turns the glide in one smooth curve. A notch back within
+  20 ms of one forward is the wheel's own chatter, and is simply added.
+- **Edges are reached softly.** A target never lies past where the
+  content can go, and a fast glide that an edge cuts short lasts at least
+  280 ms and arrives with no speed: nothing passes the edge or bounces
+  back from it.
+- **Frames land on the screen's refresh grid.** Each frame shows where the
+  glide is when that frame reaches the screen, not when it is built, so
+  the steps are even at 60, 144 or 240 Hz. On Windows the grid is the
+  compositor's vblanks while a read of them makes sense, and otherwise now
+  plus the display's refresh interval ([The frame clock](#the-frame-clock)).
+
+Two globals set it, and an app may change either at any time.
+`WheelScrolling` is `Instant` by default (upstream's jump) or `Smooth`
+(Bisim Glide). `WheelAcceleration` is `Off` by default, or `On`, which
+lets a fast spin move farther per notch ([Bisim Glide](#bisim-glide)).
+Bisim's app sets `Smooth` and leaves acceleration off for now. The numbers
+that tune the feel are listed under [What tunes it](#what-tunes-it).
 
 **Distance.** A line is 100/3 px whatever the area's line height, so a
 notch of Windows' default three lines moves 100 px (`LINE`). Windows sends
@@ -935,6 +976,31 @@ nothing in range, and the snapping of `fast::layers` and `uniform_list` is
 never written to the cell. A glide also ends when its area is gone (the
 cell dropped with its element state) or its window closes. An edge that
 stops a step short (the content shrank) ends that axis.
+
+**Upstream files.** The smooth wheel hooks seven, each with a line or two
+that names `crate::bisim::...` by its full path (the detail is under
+[Upstream files changed](#upstream-files-changed-and-why)):
+
+- `crates/gpui/src/gpui.rs`: exports `WheelScrolling` and
+  `WheelAcceleration`.
+- `crates/gpui/src/window.rs`: the window's `bisim_wheel` field, which
+  holds its glides, what settled glides leave for the next and the frame
+  clock.
+- `crates/gpui/src/elements/div.rs`: a div's wheel listener, and so a
+  `uniform_list`'s, hands a notch to `div_wheel`, and `DivWheel::paint`
+  takes what a step needs as the listener is painted.
+- `crates/gpui/src/elements/list.rs`: a list's wheel listener hands a
+  notch to `list_wheel`, and `ListWheel::paint` takes what a step needs;
+  `StateInner::scroll` is `pub(crate)`, so each step goes through it; every
+  `ListState` method that moves the list calls `list_jumped` first, and so
+  does `List::prepaint` as it applies an autoscroll request.
+- `crates/gpui/src/fast/layers/hover_freeze.rs`: hover stays held while a
+  glide runs under a still pointer (`holds_hover`).
+- `crates/gpui/src/fast/layers/policy.rs`: `last_decision` is no longer
+  test only, so the trace can say what a scroll layer did in each frame.
+- `crates/gpui_windows/src/system_settings.rs`: a new number of lines a
+  notch scrolls is read when Windows announces it
+  (`bisim::wheel_settings::changed`, the SET actions).
 
 **Hooks.** `div.rs` has two: `DivWheel::paint` as the listener is painted,
 and `div_wheel` in the listener. Without the global and with no glide in
@@ -1068,7 +1134,7 @@ frame's present time).
   a notch adds no more than its own distance while the target is 1.5 times
   the area's length ahead of the content.
 - Every constant is named once at the top of `glide.rs`, with what it
-  changes in the feel.
+  changes in the feel ([What tunes it](#what-tunes-it)).
 
 ### The frame clock
 
@@ -1088,6 +1154,69 @@ time never goes before the last one. In tests it is the executor's now
 plus 1/60 s, with a period of 1/60 s. The clock is a field of the window's
 `WindowWheel`; the Windows calls take the `windows` crate's features gpui
 already has from the workspace, so no crate or feature was added.
+
+### What tunes it
+
+Each number is a constant named once, at the top of its file, with a line
+on what it changes. The tests pin what these values give
+(`tests/glide.rs`, `tests/glide_reference.txt`), so changing one shows
+there, on purpose.
+
+The feel, in `crates/gpui/src/bisim/glide.rs`:
+
+| Constant | Value | What it changes |
+|---|---|---|
+| `T0` | 200 ms | how long one notch of `D0` glides from rest: longer is softer, shorter snappier |
+| `D0` | 100 px | the notch `T0` is for: Windows' three lines |
+| `P` | 1/3 | how much longer a farther notch glides (as its distance to this power), so a page glides longer, not only faster |
+| `T_MIN`, `T_MAX` | 100, 400 ms | the shortest and the longest glide from rest |
+| `B0` | 1.5 | how fast a push starts, in its distance over its duration: higher leaves the mark sooner |
+| `PUSH_FRAC` | 0.25 | below this share of a push's own start speed a glide counts as nearly at rest, and a notch pushes it rather than carrying it on |
+| `T_PLUS` | 100 ms | how much longer than the time between notches a carry lasts: more keeps a slow spin moving between notches, less lets it pause |
+| `T_LO`, `T_HI` | 140, 220 ms | the shortest and the longest carry: how soon a fast spin may end, how long a slow one may coast |
+| `T_SLOW` | 280 ms | the longest a slow roll's pace may stretch a push |
+| `T_EDGE` | 280 ms | the shortest carry into a target an edge cut: how softly a fling lands |
+| `T_BRAKE` | 80 ms | the longest a notch against a fast glide takes to stop it |
+| `B_MAX` | 4 | the fastest start a plan may take; a plan that starts at it only slows down |
+| `DEBOUNCE` | 20 ms | a notch back sooner than this after the last one is the wheel's chatter: added, braking nothing |
+| `GAP` | 400 ms | a pause longer than this ends a spin; also how long a settled glide's memory is kept |
+| `CADENCE` | 4 | how many of the last gaps between notches the pace is the mean of |
+| `V_REST` | 1 px/s | slower than this a glide counts as still, and a notch back does not brake it |
+| `SETTLE` | 0.25 px | how close to its target a plan must stay to be done; the last frame covers the rest |
+| `EPS` | 0.01 px | targets closer than this are the same target |
+| `TAU` | 100 ms | how fast the wheel's rate forgets earlier detents (acceleration only) |
+| `R0`, `R1` | 28, 64 detents/s | the rate where acceleration starts, and where it reaches its most |
+| `M_MAX` | 2.5 | the most acceleration multiplies a notch's distance by |
+| `LEAD` | 1.5 | while the target is this many viewports ahead, acceleration adds nothing |
+
+The distances and the edges, in `crates/gpui/src/bisim/smooth_scroll.rs`:
+
+| Constant | Value | What it changes |
+|---|---|---|
+| `LINE` | 100/3 px | the distance of one wheel line, whatever the area's line height, so Windows' default three lines move 100 px |
+| `PAGE` | 0.875 | the share of the area a notch moves when Windows is set to scroll one screen at a time: most of it, so the lines read last stay in view |
+| `PAGE_LINES` | 1e6 | the lines at or past which a notch means a page (Windows sends about 4.29e9) |
+| `LINES_PER_NOTCH` | 3 | the lines a notch scrolls where the system's setting is not read (other platforms, tests) |
+| `LEAVE_EDGE_HOLD` | 1.5 px | how far from the edge it leaves a list's step must go before it is taken |
+| `AT_END` | 1 px | a list this close to its end is at it |
+| `END_MOVED` | 0.5 px | how far a list's end must move for a glide bound for it to follow |
+
+The clock, in `crates/gpui/src/bisim/frame_clock.rs`:
+
+| Constant | Value | What it changes |
+|---|---|---|
+| `PIPELINE_FRAMES` | 1 | how many vblanks after it is built a frame is shown |
+| `CLOCK_REREAD` | 250 ms | how often the compositor's vblanks are read again |
+| `SHORTEST_PERIOD`, `LONGEST_PERIOD` | 2, 50 ms | the periods a read may give (500 to 20 Hz); any other is refused |
+| `VBLANK_NEAR` | 1 s | how far from now a read's vblank may lie |
+| `SIXTY_HZ` | 1/60 s | the period when the display's is not known, and in tests |
+
+The rest change nothing a hand can feel: `SCAN` (256 points) and
+`BISECTIONS` (50 halvings) find where a plan ends, `INSTANT` (1e-9 s) is a
+plan that takes no time, and in `smooth_scroll.rs` `SAME` (0.01 px: a
+notch that would move a new glide less starts none) and `CUT` (1e-6 px:
+how far short of its step a container may stop before an edge is taken to
+have stopped it) are rounding slack.
 
 ## Tests
 
