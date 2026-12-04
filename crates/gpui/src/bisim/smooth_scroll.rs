@@ -1039,6 +1039,11 @@ struct ListSink {
     to_end: bool,
     /// The list's scroll layer, found for the trace.
     layer: Option<GlobalElementId>,
+    /// What tells the list's state apart, which names its scroll layer.
+    version: usize,
+    /// Whether the list's scroll layer is drawn without its record for the
+    /// rest of the glide (see [`glide_bypasses`]).
+    bypass: Cell<bool>,
 }
 
 impl Drop for ListSink {
@@ -1302,6 +1307,8 @@ pub(crate) fn list_wheel(
                 jumped,
                 to_end: false,
                 layer: None,
+                version: state.version.id(),
+                bypass: Cell::new(false),
             });
             wheel_state.tracks.push(Track::new(key, sink, memory, now));
             wheel_state.tracks.len() - 1
@@ -1396,11 +1403,45 @@ fn list_layer(window: &Window, version: usize) -> Option<GlobalElementId> {
         .fast_layers
         .layers
         .keys()
-        .find(|id| {
-            matches!(id.last(), Some(ElementId::NamedInteger(_, address))
-                if *address == version as u64)
-        })
+        .find(|id| names_list(id, version))
         .cloned()
+}
+
+/// Whether `id` is the scroll layer of the list whose state's version is
+/// `version`.
+fn names_list(id: &GlobalElementId, version: usize) -> bool {
+    matches!(id.last(), Some(ElementId::NamedInteger(_, address)) if *address == version as u64)
+}
+
+/// Whether `fast::layers::policy` draws the scroll layer `id` without its
+/// record, as after a jump: from the frame in which `fast::layers::input`
+/// painted it again before input (a pointer moving over its rows) while a
+/// glide moves its list, to the end of the glide. Each step of a glide shows
+/// the layer scrolled since it was painted, so it would be painted again
+/// before every move, on every frame of the glide; drawn without its record,
+/// the rows are drawn where they are shown, and nothing is painted again
+/// for input. The next glide starts on the layer.
+pub(crate) fn glide_bypasses(window: &Window, id: &GlobalElementId) -> bool {
+    let Some(list) = window
+        .bisim_wheel
+        .tracks
+        .iter()
+        .find_map(|track| match &track.sink {
+            Sink::List(list) if names_list(id, list.version) => Some(list),
+            _ => None,
+        })
+    else {
+        return false;
+    };
+    if window
+        .fast_layers
+        .layers
+        .get(id)
+        .is_some_and(|layer| layer.input.rebuild)
+    {
+        list.bypass.set(true);
+    }
+    list.bypass.get()
 }
 
 impl Track {

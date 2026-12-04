@@ -225,6 +225,7 @@ pub(crate) fn decide(
         .record
         .as_ref()
         .is_some_and(|record| !shows_any(record, scroll_offset));
+    let jumped = jumped || crate::bisim::smooth_scroll::glide_bypasses(window, id);
     // Nor is a layer promoted while a scroll leaps by its viewport's
     // extent a frame.
     let leapt = policy

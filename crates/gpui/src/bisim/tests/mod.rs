@@ -10,6 +10,7 @@ mod run_size;
 mod smooth_scroll;
 mod smooth_scroll_div;
 mod smooth_scroll_list;
+mod smooth_scroll_pointer;
 mod smooth_scroll_window;
 mod text_direction;
 mod text_hit;
