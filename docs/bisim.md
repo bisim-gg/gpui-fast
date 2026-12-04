@@ -321,7 +321,7 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/window.rs`, smooth wheel | `Window::bisim_wheel` field (`bisim::smooth_scroll::WindowWheel`) and its initial value | the glides running in a window |
 | `crates/gpui/src/elements/div.rs`, smooth wheel | `Interactivity::paint_scroll_listener` takes a `bisim::smooth_scroll::DivWheel::paint` between upstream's `hitbox` and `current_view` lines, and its wheel listener hands the delta it mapped onto the container's axes to `bisim::smooth_scroll::div_wheel` before the concurrent-scroll rule, returning when a glide took the notch | a div's wheel, and a `uniform_list`'s (it scrolls through the div's listener), glides |
 | `crates/gpui/src/elements/list.rs`, smooth wheel | `List::paint` takes a `bisim::smooth_scroll::ListWheel::paint` after upstream's `hitbox_id` line, and its wheel listener hands the event to `bisim::smooth_scroll::list_wheel` before upstream's accumulator, returning when a glide took the notch; `StateInner::scroll` is `pub(crate)`; `bisim::smooth_scroll::list_jumped` is the first line of `ListState::reset`, `scroll_by`, `scroll_to_end`, `set_follow_mode`, `scroll_to`, `scroll_to_reveal_item`, `scrollbar_drag_started` and `set_offset_from_scrollbar`, and runs as `List::prepaint` applies an autoscroll request | a list's wheel glides, through upstream's own scroll; code that moves a list ends its glide |
-| `crates/gpui/src/fast/layers/policy.rs` | `last_decision` is no longer `#[cfg(test)]` | the wheel trace logs what a container's scroll layer did in each frame of a glide |
+| `crates/gpui/src/fast/layers/policy.rs` | `last_decision` is no longer `#[cfg(test)]`; `decide` takes `bisim::smooth_scroll::glide_bypasses` as one more operand of `jumped` (one line after it) | the wheel trace logs what a container's scroll layer did in each frame of a glide; a list a glide moves under a moving pointer is not painted again before every move |
 | `crates/gpui_windows/src/system_settings.rs` | `WindowsSystemSettings::update` reads the wheel settings again when `bisim::wheel_settings::changed` says so (a guard in place of upstream's arm), which matches the SET actions only | `WM_SETTINGCHANGE` carries the SET action of a change (`SPI_SETWHEELSCROLLLINES`, `SPI_SETWHEELSCROLLCHARS`), not the GET ones upstream matched, so a new number of lines a notch scrolls was read only when the app started again |
 | `crates/gpui/src/fast/layers/hover_freeze.rs` | `frozen` also holds while `bisim::smooth_scroll::holds_hover` says a glide runs in the window (one more operand in its condition) | hover held still under a still pointer for as long as a glide moves rows under it, not 100 ms after its last notch |
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
@@ -863,7 +863,12 @@ cx.set_global(gpui::WheelAcceleration::On);
 
 Two globals set it, and an app may change either at any time.
 `WheelScrolling` is `Instant` by default (upstream's jump) or `Smooth`
-(Bisim Glide). `WheelAcceleration` is `Off` by default, or `On`, which
+(Bisim Glide). A div's listener takes what a glide needs only as it is
+painted while the app glides, so a window that painted a scroll div
+without it watches `WheelScrolling` from then on and is drawn again
+whenever the app changes it: the next notch after the app turns `Smooth`
+on glides. A notch dispatched before that frame is drawn still moves at
+once. `WheelAcceleration` is `Off` by default, or `On`, which
 lets a fast spin move farther per notch ([Bisim Glide](#bisim-glide)).
 Bisim's app sets `Smooth` and leaves acceleration off for now. The numbers
 that tune the feel are listed under [What tunes it](#what-tunes-it).
@@ -871,8 +876,11 @@ that tune the feel are listed under [What tunes it](#what-tunes-it).
 **Distance.** A line is 100/3 px whatever the area's line height, so a
 notch of Windows' default three lines moves 100 px (`LINE`). Windows sends
 "one screen at a time" as about 4.29e9 lines (`PAGE_LINES` and up), which
-upstream scrolls to the end; here it moves 0.875 of the area (`PAGE`), so
-the lines read last stay in view. The motion is
+upstream scrolls to the end; here a whole detent, 2^32 lines (`PAGE_NOTCH`:
+the largest `u32` as an `f32`), moves 0.875 of the area (`PAGE`), so the
+lines read last stay in view. A wheel with finer detents sends a share of
+that, and moves that share of a page: four quarter detents move what one
+whole detent does. The motion is
 [Bisim Glide](#bisim-glide)'s.
 
 **Lines per notch.** Windows says how many lines a notch scrolls (three by
@@ -955,6 +963,22 @@ hovered as they pass. A glide that never ended would hold hover until the
 pointer moves; every glide ends at its plan's end, and the tests check that
 nothing is left once it does.
 
+**A pointer moving during a glide.** Before a pointer move over a scroll
+layer's content is dispatched, `fast::layers::input` paints the layer
+again in a frame drawn at once if it was shown scrolled since it was
+painted, so that the content's listeners see current bounds. Every step of
+a glide composites the layer scrolled, so with the pointer moving over a
+list's rows the list was painted again before every move, on every frame
+of the glide (17 times in a glide of 4 notches), and a list's layer is not
+demoted for its work. From the first frame in which a move had the list
+painted again, `glide_bypasses` (a one-line hook in `policy::decide`) has
+the policy draw the list's layer without its record, as after a jump, for
+the rest of the glide: the rows are drawn where they are shown, nothing is
+painted again for input, and the layer is not demoted. The next glide
+starts on the layer again. A div's layer is left as it was: the policy
+demotes it after a few such frames, as it does under `Instant` with the
+same moves.
+
 **A known cost.** Scroll layers credit another wheel listener's notify to a
 scroll only when the container scrolled in that dispatch. A notch a glide
 takes does not move the offset as it is dispatched, so a listener that
@@ -999,7 +1023,9 @@ that names `crate::bisim::...` by its full path (the detail is under
 - `crates/gpui/src/fast/layers/hover_freeze.rs`: hover stays held while a
   glide runs under a still pointer (`holds_hover`).
 - `crates/gpui/src/fast/layers/policy.rs`: `last_decision` is no longer
-  test only, so the trace can say what a scroll layer did in each frame.
+  test only, so the trace can say what a scroll layer did in each frame,
+  and `decide` draws a list's layer without its record while
+  `glide_bypasses` says so.
 - `crates/gpui_windows/src/system_settings.rs`: a new number of lines a
   notch scrolls is read when Windows announces it
   (`bisim::wheel_settings::changed`, the SET actions).
@@ -1059,7 +1085,9 @@ notch up into history the list has not drawn yet glides its whole
 distance, the rows coming in measured as it goes. When a notch turns a
 glide around, its old target is first brought within the room measured
 the way it was going (`Glide::retarget`), so the notch back is not eaten by
-a target the measured rows never reach. Where every row ahead is measured,
+a target the measured rows never reach. The wheel's chatter, a notch back
+within 20 ms of the last (`Glide::chatters`), turns nothing around: it is
+added to the target as it is anywhere else, the target kept. Where every row ahead is measured,
 a step an edge cuts short ends the glide if its target lies past the edge;
 a glide turned around that is still going the old way waits at the edge
 instead. Otherwise a step cut short waits for the next frame's layout to
@@ -1124,8 +1152,13 @@ frame's present time).
 - **Time.** `Glide::notch` and `Glide::sample` map the clock onto model
   time. The first sample sets it so that the first frame shows a whole
   frame period of motion (14.7 px at 60 Hz for a notch of 100 px), whenever
-  in the period the notch came. A notch takes effect when it came, never
-  before the frame last shown; the cadence reads its dispatch time.
+  in the period the notch came. When more notches came before that first
+  frame (a main thread busy with input), it is set no earlier than the
+  start of the last plan they made: the first frame shows the glide where
+  that plan starts, or one period in when that is later, so no frame of it
+  shows a time a plan made later then replaces, and every frame moves on.
+  A notch takes effect when it came, never before the frame last shown;
+  the cadence reads its dispatch time.
 - **Memory.** A settled glide leaves its cadence and wheel rate
   (`Memory`) for 400 ms, so a slow roll keeps its pace from one glide to
   the next (see [Memory](#smooth-wheel-scrolling) above for when an area
@@ -1152,7 +1185,16 @@ of a vblank and the period, on the performance counter, mapped onto
 `Instant` by reading both clocks together), read again every 250 ms, and
 used only while they make sense: a period of 2 to 50 ms and a vblank
 within a second of now. The present time is then the first vblank after
-now. Otherwise, and on other platforms, it is now plus the refresh
+now; for the first frame after a pause of over two periods
+(`PAUSE_PERIODS`), the first vblank 1.5 ms after now (`FIRST_FRAME_DRAW`).
+Frames paced on the vblanks are built just after one, but the first after
+a pause is drawn at once, anywhere in a period, and one started just
+before a vblank is ready only after it: credited to it, the glide can
+step a period too far on the next frame shown. In a measure at 140 Hz, 29
+of 191 first frames were ready only after the vblank they were credited
+to, and 8 of those glides showed a doubled step; with the margin 5 would
+have been, and none that was ready in time would have been credited to
+the next. Otherwise, and on other platforms, it is now plus the refresh
 interval of the window's display (60 Hz when that is not known). A present
 time never goes before the last one. In tests it is the executor's now
 plus 1/60 s, with a period of 1/60 s. The clock is a field of the window's
@@ -1200,6 +1242,7 @@ The distances and the edges, in `crates/gpui/src/bisim/smooth_scroll.rs`:
 | `LINE` | 100/3 px | the distance of one wheel line, whatever the area's line height, so Windows' default three lines move 100 px |
 | `PAGE` | 0.875 | the share of the area a notch moves when Windows is set to scroll one screen at a time: most of it, so the lines read last stay in view |
 | `PAGE_LINES` | 1e6 | the lines at or past which a notch means a page (Windows sends about 4.29e9) |
+| `PAGE_NOTCH` | 2^32 | the lines Windows sends for one whole detent set to scroll a page; a finer wheel's share of it moves that share of `PAGE` |
 | `LINES_PER_NOTCH` | 3 | the lines a notch scrolls where the system's setting is not read (other platforms, tests) |
 | `LEAVE_EDGE_HOLD` | 1.5 px | how far from the edge it leaves a list's step must go before it is taken |
 | `AT_END` | 1 px | a list this close to its end is at it |
@@ -1214,6 +1257,8 @@ The clock, in `crates/gpui/src/bisim/frame_clock.rs`:
 | `SHORTEST_PERIOD`, `LONGEST_PERIOD` | 2, 50 ms | the periods a read may give (500 to 20 Hz); any other is refused |
 | `VBLANK_NEAR` | 1 s | how far from now a read's vblank may lie |
 | `SIXTY_HZ` | 1/60 s | the period when the display's is not known, and in tests |
+| `PAUSE_PERIODS` | 2 | how many periods may pass between two frames before the next is taken to come after a pause, drawn at once anywhere in a period |
+| `FIRST_FRAME_DRAW` | 1.5 ms | how long the first frame after a pause is taken to need to reach the compositor: a vblank closer than this is left to the next frame |
 
 The rest change nothing a hand can feel: `SCAN` (256 points) and
 `BISECTIONS` (50 halvings) find where a plan ends, `INSTANT` (1e-9 s) is a
@@ -1292,16 +1337,22 @@ have stopped it) are rounding slack.
   notch, and where model time counts from). `bisim::tests::frame_clock`
   checks the frame clock with a made-up timing source: the next vblank,
   the reads it refuses, the read every 250 ms and a failed one, presents
-  that never go back, the counter's mapping onto `Instant`, and the glide
-  spec's tests 18 and 19 timed by it (the first frame shows one period
-  wherever the notch came; a notch between two frames starts at the frame
-  last shown). On Windows, a test at the bottom of `frame_clock.rs` reads
+  that never go back, the first frame after a pause shown at a vblank it
+  can reach and frames paced on the vblanks not, the counter's mapping onto
+  `Instant`, and the glide spec's tests 18 and 19 timed by it (the first
+  frame shows one period wherever the notch came; a notch between two
+  frames starts at the frame last shown). On Windows, a test at the bottom of `frame_clock.rs` reads
   the compositor once on the machine it runs on: a read that makes sense,
   its next vblank within a period (none in a session with no desktop).
   `smooth_scroll_div.rs` drives a window frame by frame (the
   clock advanced, then `Window::simulate_next_frame`): a notch frame by
-  frame at 60 and 144 Hz (10 and 23 frames) and exactly on its target, the
-  distance whatever the line height, a page notch, a horizontal area,
+  frame at 60 and 144 Hz (10 and 23 frames) and exactly on its target, a
+  frame drawn exactly when the step changes the device pixel (some frames
+  held at 144 Hz), the distance whatever the line height, a whole page
+  notch and four quarter ones, two notches before a late first frame
+  never standing still, a notch after `set_offset` and before the next
+  frame gliding from where it put the area, the window drawn again when
+  the app turns the smooth wheel on, a horizontal area,
   notches adding up (settled on the 21st frame), a fling easing into the
   end and a notch back, a reverse notch, what a settled glide leaves for
   the next and what drops it, a fast spin moving exactly its notches with
@@ -1320,17 +1371,23 @@ have stopped it) are rounding slack.
   [Smooth wheel scrolling](#smooth-wheel-scrolling)).
   `smooth_scroll_list.rs` does the same for a `list` of rows the test gave
   heights: a notch frame by frame at 60 and 144 Hz (upstream's list moves
-  60 px at once), the smooth wheel's distance and a page notch, the scroll handler
+  60 px at once), the smooth wheel's distance, a whole page notch and four
+  quarter ones, the scroll handler
   run once for each frame that moved and once for a notch into the edge
   the list stands at (no glide), notches adding up and a notch back,
   50 rows prepended during a glide keeping the shown row where it was
   drawn, `remeasure` and `remeasure_items` not ending it, a notch up into
   rows not measured yet going its whole way and a notch back over them
-  clamped, not eaten, a fling easing into the end of a measured list and a
+  clamped, not eaten, the wheel's chatter during a glide up over rows not
+  measured added rather than clamped, a fling easing into the end of a
+  measured list and a
   small notch back held two frames by the leaving-edge hold, the same hold
   at the end of a list that follows its tail, a notch back a few
   pixels before a fling reaches either edge turning it around, each of the
-  nine writers ending a glide where it put the list, a list following its
+  nine writers ending a glide where it put the list (and for `scroll_by`,
+  `scroll_to`, `scrollbar_drag_started` and an autoscroll, which put it
+  there at once, a notch dispatched after them and before the next frame
+  gliding from there), a list following its
   tail at a scale of 1.5 and 144 Hz glided away and back while a row is
   appended (it lands on the new end, still following), a bottom-aligned
   list, reduced motion, Ctrl and precise scrolls, switching to `Instant`,
@@ -1363,6 +1420,10 @@ have stopped it) are rounding slack.
   settles, ends with its list or goes with its window (no next-frame
   callback, no tick, no list in `LIVE_LISTS`), with a div and a list of one
   window gliding at once and two windows gliding on their own.
+  `smooth_scroll_pointer.rs`: a pointer moving over a list's rows all
+  through a glide of 4 notches has the rows painted again for input once,
+  not on every frame, with no demotion, and the next glide composites the
+  layer again.
   `fast::layers::hover_freeze` times its freeze on the real clock and the
   glides run on the test's, so these tests sleep 110 ms where a freeze must
   run out. `cargo test -p gpui_windows --lib bisim::wheel_settings`: the
@@ -1372,8 +1433,9 @@ have stopped it) are rounding slack.
   bisim::tests::glide`, in model seconds with no window. One notch's frames
   at 60, 144 and 240 Hz, its speed and end, and other distances; exact
   landing for 1 to 20 notches 8 to 300 ms apart; never back and never past
-  the target in random runs, with edges and finer wheels too; the speed
-  continuous at every carry; push and carry durations and settle times; a
+  the target in random runs, with edges and finer wheels too; notches
+  before a late first frame (each frame moving on, the first no earlier
+  than the last plan's start); the speed continuous at every carry; push and carry durations and settle times; a
   brake, a catch, a brake cutting queued travel, and the chatter rule at 19
   and 21 ms; the soft landing at an edge and a range shrinking under a
   fast spin; no device pixel stepping back at 144 Hz at scales 1 to 1.75,
@@ -1404,6 +1466,20 @@ have stopped it) are rounding slack.
   path an input that shapes its own line takes.
 
 ## Known gaps
+
+- Smooth wheel: `ListState::reset`, `scroll_to_end`, `set_follow_mode`,
+  `scroll_to_reveal_item` and `set_offset_from_scrollbar` leave where the
+  list goes to its next layout, so a notch dispatched after one of them and
+  before the next frame glides from where the list stood before them, not
+  from where they put it.
+- Smooth wheel: the first frame after a pause is credited to a vblank by a
+  margin measured at 140 Hz on one machine (`FIRST_FRAME_DRAW`); a new
+  trace with no doubled first step was not taken. Waking the next frame
+  after an early `DwmFlush` a whole interval later (`gpui_windows`'
+  `vsync.rs`, `fast/frame_schedule.rs`) is unchanged.
+- Smooth wheel: a pointer moving over a gliding div's content still has
+  the div's layer painted again before each move until the policy demotes
+  it, as under `Instant` (see [Smooth wheel scrolling](#smooth-wheel-scrolling)).
 
 - For a wrapped line with right-to-left text, `WrappedLineLayout`'s
   `unwrapped_layout` is its rows laid end to end, each in visual order, and a
