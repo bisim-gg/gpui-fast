@@ -1153,8 +1153,9 @@ fn slack(at: Pixels) -> f64 {
 
 /// Where a list's glide may end, in its delta from where it began: within
 /// the room measured each way, on the sides where every row is measured;
-/// both sides for a notch that turns the glide around, whose old target
-/// may lie past what is measured.
+/// both sides for a notch that turns the glide around (not the wheel's
+/// chatter, which is added), whose old target may lie past what is
+/// measured.
 struct ListBounds {
     lo: f64,
     hi: f64,
@@ -1306,7 +1307,8 @@ pub(crate) fn list_wheel(
     };
     let sent = track.sent.y;
     let old = track.glide.target().y;
-    let reverses = delta.y * (old - sent) < 0.;
+    // The wheel's chatter is added to the target, not a turn.
+    let reverses = delta.y * (old - sent) < 0. && !track.glide.chatters(now, delta).y;
     let bounds = ListBounds::new(&room, sent, reverses);
     // A notch back over rows not measured yet: the old target, which may
     // lie past them, is first brought within what is measured, for the

@@ -647,6 +647,38 @@ fn a_notch_back_over_unmeasured_rows_is_clamped_not_eaten() {
     );
 }
 
+/// A fast spin up into rows not measured yet, a notch every frame, whose
+/// target runs far ahead of the rows measured, then the wheel's chatter (a
+/// notch back 8 ms after the last): the chatter is added, as everywhere,
+/// and the list rests at the notches' sum, as one whose rows are all
+/// measured does. It does not count as a turn, which would first bring the
+/// old target back within the rows measured.
+#[test]
+fn the_wheels_chatter_over_unmeasured_rows_is_added() {
+    for overdraw in [30., 4000.] {
+        let mut cx = TestAppContext::single();
+        let scroller = Scroller::open(
+            &mut cx,
+            Setup {
+                overdraw,
+                start: 100,
+                ..SETUP
+            },
+        );
+        assert_near(scroller.y(), 2000., "where it opened");
+        for notch in 0..10 {
+            if notch > 0 {
+                scroller.frame(&mut cx, AT_60_HZ);
+            }
+            scroller.notch(&mut cx, 3.);
+        }
+        cx.executor().advance_clock(Duration::from_millis(8));
+        scroller.notch(&mut cx, -3.);
+        scroller.settle(&mut cx, AT_60_HZ);
+        assert_near(scroller.y(), 1100., &format!("overdraw {overdraw}"));
+    }
+}
+
 /// The glide's end is clamped to the list's range when every row that way
 /// is measured: a fling into the end eases into it. A small notch back
 /// right after (a twentieth of a line, 1.67 px) waits while its step would

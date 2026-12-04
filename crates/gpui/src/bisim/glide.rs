@@ -336,6 +336,12 @@ impl Axis {
         }
     }
 
+    /// Whether a notch of `distance` px dispatched `at` is the wheel's
+    /// chatter: back the other way within DEBOUNCE of the last notch.
+    fn chatters(&self, at: Instant, distance: f64) -> bool {
+        distance != 0. && self.cadence.bounces(at, if distance > 0. { 1 } else { -1 })
+    }
+
     /// A notch of `distance` px at `t`, dispatched `at`, the target kept
     /// within `lo..hi`. None when the target did not move and the plan goes
     /// on as it was.
@@ -345,7 +351,7 @@ impl Axis {
         let old = self.plan.target;
 
         let sign = if distance > 0. { 1 } else { -1 };
-        let bounce = self.cadence.bounces(at, sign);
+        let bounce = self.chatters(at, distance);
         let moving = v.abs() > V_REST;
         let reverse = moving && (v > 0.) != (distance > 0.) && !bounce;
         if !bounce {
@@ -585,6 +591,14 @@ impl Glide {
                 .flatten()
         };
         point(kind(x, delta.x, lo.x, hi.x), kind(y, delta.y, lo.y, hi.y))
+    }
+
+    /// Whether a notch of `delta` dispatched `at` is the wheel's chatter on
+    /// each axis: back the other way within DEBOUNCE of the last notch.
+    /// Such a notch turns nothing around: it is added.
+    pub(crate) fn chatters(&self, at: Instant, delta: Point<f64>) -> Point<bool> {
+        let [x, y] = &self.axes;
+        point(x.chatters(at, delta.x), y.chatters(at, delta.y))
     }
 
     /// Moves the target to `target` at `at` for something that is not a
