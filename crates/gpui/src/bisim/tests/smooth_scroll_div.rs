@@ -1229,6 +1229,26 @@ fn without_the_global_a_notch_moves_as_upstream() {
     assert_eq!(area.glides(&mut cx), 0);
 }
 
+/// An area painted before the app turns the smooth wheel on, with nothing
+/// else drawing the window: turning it on asks for the window to be drawn
+/// again, and in the next frame the area is painted again, so the next
+/// notch glides rather than moving at once.
+#[test]
+fn turning_the_smooth_wheel_on_draws_the_window_again() {
+    let mut cx = TestAppContext::single();
+    let (area, _) = Area::open(&mut cx, Options::default());
+    let drawn = area.draws(&mut cx);
+    cx.update(|cx| cx.set_global(WheelScrolling::Smooth));
+    cx.run_until_parked();
+    assert!(area.draws(&mut cx) > drawn, "the window is drawn again");
+    area.frame(&mut cx, AT_60_HZ);
+    area.notch(&mut cx, -3.);
+    assert_eq!(area.y(), 0., "nothing moves as the notch is dispatched");
+    assert_eq!(area.glides(&mut cx), 1);
+    area.settle(&mut cx, AT_60_HZ);
+    assert_eq!(area.offset().y, px(-100.));
+}
+
 /// A glide sends no wheel events of its own: a listener in the capture
 /// phase hears each notch once, however many frames it glides.
 #[test]

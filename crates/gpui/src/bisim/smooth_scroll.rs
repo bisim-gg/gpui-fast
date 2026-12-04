@@ -138,6 +138,10 @@ pub(crate) struct WindowWheel {
     clock: FrameClock,
     /// Whether a tick waits for the next frame.
     tick_scheduled: bool,
+    /// Draws the window again when the app changes `WheelScrolling`, once a
+    /// scroll container was painted while the app did not glide (see
+    /// [`DivWheel::paint`]).
+    watch: Option<crate::Subscription>,
 }
 
 /// The frame clock of `window` (see `bisim::frame_clock`).
@@ -415,7 +419,9 @@ impl DivWheel {
     /// Called as the wheel listener of `interactivity`'s scroll container,
     /// whose offset is `offset`, is painted at `hitbox`. A glide of that
     /// offset learns how far the content now scrolls. The offset is not
-    /// borrowed.
+    /// borrowed. While the app does not glide the listener takes nothing,
+    /// and so cannot glide until it is painted again: the window is then
+    /// drawn again as soon as the app changes `WheelScrolling`.
     pub(crate) fn paint(
         interactivity: &Interactivity,
         hitbox: &Hitbox,
@@ -425,6 +431,12 @@ impl DivWheel {
         cx: &mut App,
     ) -> Self {
         if !smooth(cx) && window.bisim_wheel.tracks.is_empty() {
+            if window.bisim_wheel.watch.is_none() {
+                let handle = window.handle;
+                window.bisim_wheel.watch = Some(cx.observe_global::<WheelScrolling>(move |cx| {
+                    handle.update(cx, |_, window, _| window.refresh()).ok();
+                }));
+            }
             return Self(None);
         }
         let key = key_of(offset);
