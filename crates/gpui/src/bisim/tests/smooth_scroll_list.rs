@@ -854,7 +854,12 @@ fn code_that_moves_a_list_ends_its_glide() {
 
     // The same, with a notch down dispatched after the code and before the
     // next frame, for the code that sets the position at once.
-    let at_once = ["scroll_by", "scroll_to", "scrollbar_drag_started", "autoscroll"];
+    let at_once = [
+        "scroll_by",
+        "scroll_to",
+        "scrollbar_drag_started",
+        "autoscroll",
+    ];
     for ((name, jump, _), set) in jumps.into_iter().zip(sets) {
         if !at_once.contains(&name) {
             continue;
