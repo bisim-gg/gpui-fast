@@ -4,7 +4,8 @@
 //! A glide sampled at the time its frame is built steps unevenly: frames are
 //! built a little early or late within the display's period, but shown on
 //! its vblanks. So a glide is sampled at the frame's present time instead:
-//! the first vblank after the frame is built. On Windows the vblanks come
+//! the first vblank after the frame is built, or, for the first frame after
+//! a pause, the first it can still reach. On Windows the vblanks come
 //! from the compositor (`DwmGetCompositionTimingInfo`: the time of a vblank
 //! and the period, on the performance counter), read again every 250 ms and
 //! used only while they make sense: a period of 2 to 50 ms, a vblank within
@@ -29,6 +30,18 @@ const LONGEST_PERIOD: Duration = Duration::from_millis(50);
 const VBLANK_NEAR: Duration = Duration::from_secs(1);
 /// The period when the display's is not known, and in tests.
 const SIXTY_HZ: Duration = Duration::from_nanos(16_666_667);
+/// How many periods may pass between two frames before the clock takes the
+/// next to come after a pause: built at once, at any point of a period, not
+/// just after a vblank as frames paced on the vblanks are.
+const PAUSE_PERIODS: u32 = 2;
+/// How long the first frame after a pause is taken to need to build and
+/// reach the compositor: a vblank closer than this when it starts is taken
+/// to pass before it is ready, so it is shown at the next. Measured at
+/// 140 Hz over 191 glides: with no margin 29 first frames were ready only
+/// after the vblank they were credited to, with 1.5 ms 5, and none that was
+/// ready in time was credited to the next. With 2 ms 9 were, and the frame
+/// after each to the same vblank.
+const FIRST_FRAME_DRAW: Duration = Duration::from_micros(1500);
 
 /// When a frame will be shown, and the display's period.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,19 +74,22 @@ impl Grid {
 }
 
 /// What a window's clock keeps from frame to frame: the last read of the
-/// vblanks and when it was made, and the last present time given, which no
-/// later one goes before.
+/// vblanks and when it was made, the last present time given, which no
+/// later one goes before, and when the last frame was built.
 #[derive(Debug, Default)]
 pub(crate) struct FrameClock {
     grid: Cell<Option<Grid>>,
     read: Cell<Option<Instant>>,
     last: Cell<Option<Instant>>,
+    built: Cell<Option<Instant>>,
 }
 
 impl FrameClock {
     /// The pace of a frame built at `now`: on the vblanks `read` gives, read
     /// again once the last read is CLOCK_REREAD old, or `fallback` after now
-    /// while they make no sense.
+    /// while they make no sense. On the vblanks, the first frame after a
+    /// pause of over PAUSE_PERIODS periods is shown at the first vblank
+    /// FIRST_FRAME_DRAW after now.
     pub(crate) fn pace(
         &self,
         now: Instant,
@@ -88,11 +104,18 @@ impl FrameClock {
             self.read.set(Some(now));
             self.grid.set(read().filter(|grid| grid.holds(now)));
         }
+        let built = self.built.replace(Some(now));
         let pace = match self.grid.get() {
-            Some(grid) => Pace {
-                present: grid.next(now) + grid.period * (PIPELINE_FRAMES - 1),
-                period: grid.period,
-            },
+            Some(grid) => {
+                let paused = built.is_none_or(|built| {
+                    now.saturating_duration_since(built) > grid.period * PAUSE_PERIODS
+                });
+                let ready = if paused { now + FIRST_FRAME_DRAW } else { now };
+                Pace {
+                    present: grid.next(ready) + grid.period * (PIPELINE_FRAMES - 1),
+                    period: grid.period,
+                }
+            }
             None => Pace {
                 present: now + fallback,
                 period: fallback,

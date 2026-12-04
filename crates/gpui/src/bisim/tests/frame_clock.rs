@@ -111,7 +111,7 @@ fn the_vblanks_are_read_again_every_250_ms() {
     clock.pace(base, FALLBACK, || read(sixty(base)));
     assert_eq!(reads.get(), 1);
     // Within 250 ms, the last read stands.
-    let pace = clock.pace(base + ms(249.), FALLBACK, || read(None));
+    let pace = clock.pace(base + ms(248.), FALLBACK, || read(None));
     assert_eq!(reads.get(), 1);
     assert_eq!(pace.period, PERIOD);
     // At 250 ms it is read again; a read that fails falls back until the
@@ -170,6 +170,35 @@ fn the_counter_maps_onto_the_instant_clock() {
     assert_eq!(on_counter(now, (0, 0), 0, 5, 1), None);
 }
 
+/// How long the first frame after a pause is taken to need to build.
+const DRAW: Duration = Duration::from_micros(1500);
+
+#[test]
+fn a_frame_after_a_pause_is_shown_at_a_vblank_it_can_reach() {
+    let base = Instant::now();
+    let vblank = |k: u32| base + PERIOD * k;
+    let clock = FrameClock::default();
+    let pace = |at: Instant| clock.pace(at, FALLBACK, || sixty(base)).present;
+    // The first frame, built 1 ms before a vblank, is not ready for it.
+    assert_eq!(pace(vblank(1) - ms(1.)), vblank(2));
+    // Frames on the vblanks are shown at the next.
+    assert_eq!(pace(vblank(2) + ms(0.5)), vblank(3));
+    assert_eq!(pace(vblank(3) + ms(0.5)), vblank(4));
+    // One built late in its period, with no pause before it, too.
+    assert_eq!(pace(vblank(5) - ms(1.)), vblank(5));
+    // After a pause of over two periods, the first frame again shows at the
+    // vblank it can reach.
+    assert_eq!(pace(vblank(8) - ms(1.)), vblank(9));
+    assert_eq!(pace(vblank(9) + ms(0.5)), vblank(10));
+    assert_eq!(pace(vblank(20) - ms(2.)), vblank(20));
+    assert_eq!(pace(vblank(30) - DRAW), vblank(31));
+    // Not on the window's own refresh interval: it already lies a whole
+    // period ahead.
+    let clock = FrameClock::default();
+    let now = vblank(1) - ms(1.);
+    assert_eq!(clock.pace(now, FALLBACK, || None), fallback(now));
+}
+
 /// A notch of 100 px down, dispatched `at`.
 fn down(at: Instant) -> Notch {
     Notch {
@@ -182,7 +211,8 @@ fn down(at: Instant) -> Notch {
 
 /// The glide spec's test 18, its frames timed by the clock: wherever in a
 /// period the notch comes, and whenever after it the frame is built, the
-/// first frame shows one whole period of motion.
+/// first frame shows one whole period of motion, at the first vblank it can
+/// reach.
 #[test]
 fn the_first_frame_shows_one_period_wherever_the_notch_came() {
     let base = Instant::now();
@@ -193,8 +223,8 @@ fn the_first_frame_shows_one_period_wherever_the_notch_came() {
             let mut glide = Glide::new(dispatched, None);
             glide.notch(&down(dispatched));
             let pace = clock.pace(dispatched + built, FALLBACK, || sixty(base));
-            assert!(pace.present > dispatched + built);
-            assert!(pace.present <= dispatched + built + PERIOD);
+            assert!(pace.present > dispatched + built + DRAW);
+            assert!(pace.present <= dispatched + built + DRAW + PERIOD);
             let first = glide.sample(pace.present, pace.period).y;
             assert!((first - 14.68).abs() <= 0.01, "{phase}: {first}");
             let next = clock.pace(pace.present + ms(0.5), FALLBACK, || sixty(base));
