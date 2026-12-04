@@ -419,17 +419,29 @@ fn a_notch_glides_a_list_frame_by_frame() {
     }
 }
 
-/// The smooth wheel's distance in a list too: five lines 166.67 px, and a
-/// notch that means a page 0.875 of the list's height.
+/// The smooth wheel's distance in a list too: five lines 166.67 px, a notch
+/// that means a page 0.875 of the list's height, and four quarters of such
+/// a notch, from a wheel with finer steps, the same.
 #[test]
 fn a_notch_moves_100_px_for_three_lines_in_a_list() {
-    for (lines, distance) in [(-5., 500. / 3.), (-4.29e9, 175.)] {
+    for (lines, notches, distance) in [
+        (-5., 1, 500. / 3.),
+        (-4_294_967_296., 1, 175.),
+        (-1_073_741_824., 4, 175.),
+    ] {
         let mut cx = TestAppContext::single();
         let scroller = Scroller::open(&mut cx, SETUP);
         scroller.scroll_to(&mut cx, 1000.);
-        scroller.notch(&mut cx, lines);
+        for _ in 0..notches {
+            scroller.notch(&mut cx, lines);
+            scroller.frame(&mut cx, AT_60_HZ);
+        }
         scroller.settle(&mut cx, AT_60_HZ);
-        assert_near(scroller.y(), 1000. + distance, &format!("{lines} lines"));
+        assert_near(
+            scroller.y(),
+            1000. + distance,
+            &format!("{notches} x {lines} lines"),
+        );
     }
 }
 

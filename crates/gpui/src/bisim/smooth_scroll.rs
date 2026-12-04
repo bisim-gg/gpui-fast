@@ -89,6 +89,11 @@ const PAGE: f64 = 0.875;
 /// Lines at or past which a notch means a page: Windows sends "one screen at
 /// a time" as about 4.29e9 lines.
 const PAGE_LINES: f64 = 1e6;
+/// The lines Windows sends for one whole detent when it scrolls "one screen
+/// at a time": the largest u32 as the f32 it arrives in, 2^32. A wheel with
+/// finer steps sends a share of it per event, and moves that share of a
+/// page.
+const PAGE_NOTCH: f64 = 4_294_967_296.;
 /// The lines a notch scrolls where the system's setting is not read (other
 /// platforms, tests): Windows' default.
 const LINES_PER_NOTCH: f64 = 3.;
@@ -492,10 +497,10 @@ fn to_f64(offset: Point<Pixels>) -> Point<f64> {
 }
 
 /// How far `lines` of a wheel move an area `length` long: 100/3 px a line,
-/// or 0.875 of the area for a notch that means a page.
+/// or, for a notch that means a page, 0.875 of the area per whole detent.
 fn notch_distance(lines: f64, length: Pixels) -> f64 {
     if lines.abs() >= PAGE_LINES {
-        lines.signum() * PAGE * length.to_f64()
+        lines / PAGE_NOTCH * PAGE * length.to_f64()
     } else {
         lines * LINE
     }

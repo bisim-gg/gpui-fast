@@ -472,15 +472,32 @@ fn a_notch_moves_100_px_for_three_lines() {
     }
 }
 
-/// With Windows set to scroll a screen at a time, a notch arrives as about
-/// 4.29e9 lines: it glides 0.875 of the area, not to the end.
+/// With Windows set to scroll a screen at a time, a whole detent arrives as
+/// 2^32 lines: it glides 0.875 of the area, not to the end. A wheel with
+/// finer steps sends a share of that per event: four quarter detents glide
+/// what one whole detent does, not four pages.
 #[test]
 fn a_notch_that_means_a_page_moves_seven_eighths_of_the_area() {
     let mut cx = TestAppContext::single();
     let (area, _) = Area::open(&mut cx, SMOOTH);
-    area.notch(&mut cx, -4.29e9);
+    area.notch(&mut cx, -4_294_967_296.);
     area.settle(&mut cx, AT_60_HZ);
     assert_eq!(area.offset().y, px(-87.5));
+
+    let mut cx = TestAppContext::single();
+    let (area, _) = Area::open(&mut cx, SMOOTH);
+    for _ in 0..4 {
+        area.notch(&mut cx, -1_073_741_824.);
+        area.frame(&mut cx, AT_60_HZ);
+    }
+    assert_targets(&area.targets(&mut cx), -87.5);
+    area.settle(&mut cx, AT_60_HZ);
+    assert_eq!(area.offset().y, px(-87.5));
+
+    // Under reduced motion, at once, by the same share.
+    cx.update(|cx| cx.set_reduce_motion(true));
+    area.notch(&mut cx, -1_073_741_824.);
+    assert_eq!(area.offset().y, px(-109.375));
 }
 
 /// A horizontal wheel, or Shift with a vertical one mapped onto the only axis
