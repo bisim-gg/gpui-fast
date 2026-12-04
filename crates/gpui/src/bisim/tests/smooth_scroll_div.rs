@@ -451,6 +451,28 @@ fn a_notch_glides_frame_by_frame() {
     }
 }
 
+/// Two notches 40 ms apart before a glide's first frame, as when the main
+/// thread is busy as it starts: every frame moves the area, none stands
+/// still, and the glide lands on both notches.
+#[test]
+fn two_notches_before_a_late_first_frame_never_stand_still() {
+    let mut cx = TestAppContext::single();
+    let (area, _) = Area::open(&mut cx, SMOOTH);
+    area.notch(&mut cx, -3.);
+    cx.executor().advance_clock(Duration::from_millis(40));
+    area.notch(&mut cx, -3.);
+    let mut previous = area.y();
+    let mut frames = 0;
+    while area.glides(&mut cx) > 0 {
+        area.frame(&mut cx, AT_60_HZ);
+        frames += 1;
+        assert!(area.y() < previous, "frame {frames}: stands at {previous}");
+        previous = area.y();
+        assert!(frames < 60, "the glide never settled");
+    }
+    assert_eq!(area.offset().y, px(-200.));
+}
+
 /// A notch moves 100/3 px a line whatever the area's line height
 /// (upstream's 72 px here): three lines 100 px, five 166.67 px. From the
 /// top, the first frame already moves: a div holds no step at an edge.

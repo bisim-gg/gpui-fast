@@ -602,11 +602,22 @@ impl Glide {
 
     /// The position to draw a frame shown at `present`, `period` after the
     /// one before. The first sample sets model time so that it shows one
-    /// whole period of motion.
+    /// whole period of motion, or, when a notch came more than a period
+    /// after the first before it (a busy start), where the glide stands as
+    /// the last plan begins: each axis follows only its last plan, and a
+    /// frame before that plan's start would show its start again and again.
     pub(crate) fn sample(&mut self, present: Instant, period: Duration) -> Point<f64> {
-        let origin = *self
-            .origin
-            .get_or_insert_with(|| present.checked_sub(period).unwrap_or(present));
+        let origin = match self.origin {
+            Some(origin) => origin,
+            None => {
+                let [x, y] = &self.axes;
+                let started = x.plan.t0.max(y.plan.t0);
+                let first = Duration::try_from_secs_f64(started).map_or(period, |s| s.max(period));
+                *self
+                    .origin
+                    .insert(present.checked_sub(first).unwrap_or(present))
+            }
+        };
         self.sample_at(seconds(present, origin))
     }
 

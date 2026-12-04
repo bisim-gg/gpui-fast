@@ -563,6 +563,62 @@ fn notch_time() {
     }
 }
 
+/// Notches more than a period apart before a glide's first frame, as when
+/// the main thread is busy as the glide starts: the first frame shows where
+/// the glide is as the last of them comes (the first frame's model time is
+/// the last plan's start, never earlier), and no frame after it stands
+/// still. Notch times and the first frame in ms from the first notch, at
+/// 60 Hz.
+#[test]
+fn notches_before_a_late_first_frame() {
+    let period = Duration::from_nanos(16_666_667);
+    let cases: [(&[f64], f64, &[f64]); 5] = [
+        (&[0., 30.], 40., &[28.224, 46.741, 70.331]),
+        (&[0., 40.], 50., &[38.560]),
+        (&[0., 45.], 55., &[43.633, 61.213]),
+        (&[0., 20., 40.], 50., &[41.022, 68.110]),
+        (&[0., 25., 50., 75.], 85., &[98.663, 140.150, 189.870]),
+    ];
+    for (notches, first, expected) in cases {
+        let base = Instant::now();
+        let mut glide = Glide::new(base, None);
+        for at in notches {
+            glide.notch(&down(after(base, at / 1000.), 100.));
+        }
+        let total = 100. * notches.len() as f64;
+        let mut previous = 0.;
+        let mut k = 0;
+        loop {
+            let present = after(base, first / 1000.) + period * k;
+            let value = glide.sample(present, period).y;
+            if let Some(&expected) = expected.get(k as usize) {
+                assert!(
+                    close(value, expected, 0.01),
+                    "{notches:?} frame {k}: {value}, not {expected}"
+                );
+            }
+            assert!(
+                value > previous,
+                "{notches:?} frame {k}: {value} after {previous}"
+            );
+            if glide.is_done() {
+                assert_eq!(value, total);
+                break;
+            }
+            previous = value;
+            k += 1;
+            assert!(k < 60, "{notches:?}: the glide never settled");
+        }
+    }
+    // A single notch keeps its first frame at one period, however late the
+    // frame (spec row 18).
+    let base = Instant::now();
+    let mut glide = Glide::new(base, None);
+    glide.notch(&down(base, 100.));
+    let first = glide.sample(after(base, 0.08), period).y;
+    assert!(close(first, 14.68, 0.01), "{first}");
+}
+
 /// A glide on 6 notches 250 ms apart, dropped whenever it settled, the next
 /// one starting from its memory or not. The longest time, between the
 /// second notch and the last, it moves under 30 px/s.
