@@ -385,7 +385,9 @@ fn assert_targets(targets: &[Point<f64>], y: f64) {
 /// dispatched, each frame stands where the glide is when the frame is shown
 /// (less than a device pixel behind it, the step held until it is one), and
 /// it lands exactly on its target, in 10 frames at 60 Hz and 23 at 144 Hz (a
-/// test's frame is taken to be shown 1/60 s after its tick).
+/// test's frame is taken to be shown 1/60 s after its tick). At 144 Hz a
+/// step near the end is under a device pixel: that frame stands behind the
+/// glide, held.
 #[test]
 fn a_notch_glides_frame_by_frame() {
     for interval in [AT_60_HZ, AT_144_HZ] {
@@ -411,6 +413,7 @@ fn a_notch_glides_frame_by_frame() {
         let device_pixel = 0.5;
         let mut previous = -300.;
         let mut frames = 0;
+        let mut held = 0;
         loop {
             assert_eq!(area.frame(&mut cx, interval), 1, "one tick a frame");
             frames += 1;
@@ -428,9 +431,15 @@ fn a_notch_glides_frame_by_frame() {
                 y - on_glide > -1e-3 && y - on_glide < device_pixel,
                 "{interval:?} at frame {frames}: {y} against the glide's {on_glide}"
             );
+            if y - on_glide > 1e-3 {
+                held += 1;
+            }
             previous = y;
         }
         assert_eq!(frames, if interval == AT_60_HZ { 10 } else { 23 });
+        if interval == AT_144_HZ {
+            assert!(held > 0, "a step under a device pixel is held");
+        }
         assert_eq!(area.glides(&mut cx), 0);
         assert_eq!(
             area.queued(&mut cx),
@@ -594,6 +603,25 @@ fn setting_the_offset_ends_the_glide() {
     }
     assert_eq!(area.offset().y, px(-250.));
     assert_eq!(area.queued(&mut cx), (0, false));
+}
+
+/// A notch that comes after code set the offset mid-glide, before the next
+/// frame, glides one notch from the offset set: the glide the code ended
+/// does not take it.
+#[test]
+fn a_notch_after_the_offset_is_set_glides_from_there() {
+    let mut cx = TestAppContext::single();
+    let (area, _) = Area::open(&mut cx, SMOOTH);
+    area.scroll_to(&mut cx, 300.);
+    area.notch(&mut cx, -3.);
+    for _ in 0..3 {
+        area.frame(&mut cx, AT_60_HZ);
+    }
+    area.handle.set_offset(point(px(0.), px(-100.)));
+    area.notch(&mut cx, -3.);
+    assert_targets(&area.targets(&mut cx), -100.);
+    area.settle(&mut cx, AT_60_HZ);
+    assert_eq!(area.offset().y, px(-200.));
 }
 
 /// So does `ScrollHandle::scroll_to_bottom`, applied as the area is laid
@@ -786,10 +814,11 @@ pub(super) fn hits(window: &Window, points: impl IntoIterator<Item = (f32, f32)>
 /// with the glide's step, as a window draws them. Checks that each frame
 /// runs the glide's tick and nothing else that waits for a frame (an
 /// animation frame asked for would), that nothing asks for the window to be
-/// drawn again whole (`refresh`), and that the window is drawn at most once
-/// a frame (not at all when the step waits for a device pixel). Returns what
-/// each frame drawn painted and hit tested, and whether it composited the
-/// element `id` on its scroll layer.
+/// drawn again whole (`refresh`), and that the window is drawn once in a
+/// frame that moves the area to another device pixel or lands it, and not at
+/// all in one whose step waits for a device pixel. Returns what each frame
+/// drawn painted and hit tested, and whether it composited the element `id`
+/// on its scroll layer.
 fn glide_frames(
     cx: &mut TestAppContext,
     area: &Area,
@@ -797,12 +826,19 @@ fn glide_frames(
     burst: &[usize],
     lines: f32,
 ) -> Vec<(Vec<String>, bool)> {
+    let pixel = |cx: &mut TestAppContext| {
+        let scale = cx
+            .update_window(area.window, |_, window, _| window.scale_factor())
+            .unwrap();
+        crate::util::round_half_toward_zero(area.offset().y.as_f32() * scale)
+    };
     let mut frames = Vec::new();
     let mut ticks = 0;
     while ticks <= burst.iter().copied().max().unwrap_or(0) || area.glides(cx) > 0 {
         let notch = burst.contains(&ticks);
         ticks += 1;
         let drawn_before = area.draws(cx);
+        let (pixel_before, offset_before) = (pixel(cx), area.offset());
         cx.executor()
             .advance_clock(if notch { AT_60_HZ / 2 } else { AT_60_HZ });
         let (ran, refreshing) = cx
@@ -827,7 +863,9 @@ fn glide_frames(
         assert!(!refreshing, "frame {ticks}: not drawn whole");
         cx.run_until_parked();
         let drawn = area.draws(cx) - drawn_before;
-        assert!(drawn <= 1, "frame {ticks}: drawn {drawn} times");
+        let landed = area.glides(cx) == 0 && area.offset() != offset_before;
+        let expected = u64::from(pixel(cx) != pixel_before || landed);
+        assert_eq!(drawn, expected, "frame {ticks}: drawn {drawn} times");
         if drawn == 0 {
             continue;
         }

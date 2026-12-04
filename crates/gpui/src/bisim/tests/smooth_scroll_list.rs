@@ -346,8 +346,10 @@ fn assert_near(actual: f64, expected: f64, what: &str) {
 
 /// One notch glides a list 100 px on Bisim Glide: nothing moves as it is
 /// dispatched, each frame stands where the glide is when the frame is shown
-/// (less than a device pixel behind it), and it lands on its target, in 10
-/// frames at 60 Hz and 23 at 144 Hz. Upstream's list moves 60 px at once.
+/// (less than a device pixel behind it, the step held until it is one), and
+/// it lands on its target, in 10 frames at 60 Hz and 23 at 144 Hz, where a
+/// step near the end is under a device pixel and held. Upstream's list
+/// moves 60 px at once.
 #[test]
 fn a_notch_glides_a_list_frame_by_frame() {
     let mut cx = TestAppContext::single();
@@ -382,6 +384,7 @@ fn a_notch_glides_a_list_frame_by_frame() {
         let device_pixel = 0.5;
         let mut previous = 1000.;
         let mut frames = 0;
+        let mut held = 0;
         loop {
             assert_eq!(scroller.frame(&mut cx, interval), 1, "one tick a frame");
             frames += 1;
@@ -396,9 +399,15 @@ fn a_notch_glides_a_list_frame_by_frame() {
                 on_glide - y > -NEAR && on_glide - y < device_pixel,
                 "{interval:?} at frame {frames}: {y} against the glide's {on_glide}"
             );
+            if on_glide - y > NEAR {
+                held += 1;
+            }
             previous = y;
         }
         assert_eq!(frames, if interval == AT_60_HZ { 10 } else { 23 });
+        if interval == AT_144_HZ {
+            assert!(held > 0, "a step under a device pixel is held");
+        }
         assert_eq!(scroller.glides(&mut cx), 0);
         assert_eq!(
             scroller.queued(&mut cx),
@@ -710,7 +719,13 @@ fn a_notch_back_as_a_fling_reaches_an_edge_is_not_eaten() {
 
 /// Every `ListState` method that moves the list, called during a glide,
 /// ends it before its next step, and the position it set stays; so does a
-/// focused row revealed as the list is prepainted.
+/// focused row revealed as the list is prepainted. A notch that comes after
+/// code that set the list's position at once, before the next frame, glides
+/// one notch from where the code put the list: it starts a new glide, and is
+/// not lost with the old one. (The others leave the position to the next
+/// layout: `reset`, `scroll_to_end`, `set_follow_mode`, the deferred
+/// `scroll_to_reveal_item` and `set_offset_from_scrollbar` past what is
+/// measured.)
 #[test]
 fn code_that_moves_a_list_ends_its_glide() {
     type Jump = fn(&Scroller, &mut TestAppContext);
@@ -757,6 +772,7 @@ fn code_that_moves_a_list_ends_its_glide() {
             None,
         ),
     ];
+    let mut sets = Vec::new();
     for (name, jump, expected) in jumps {
         let mut cx = TestAppContext::single();
         let scroller = Scroller::open(&mut cx, SETUP);
@@ -789,6 +805,28 @@ fn code_that_moves_a_list_ends_its_glide() {
         }
         assert_near(scroller.y(), set, name);
         assert_eq!(scroller.queued(&mut cx), (0, false), "{name}");
+        sets.push(set);
+    }
+
+    // The same, with a notch down dispatched after the code and before the
+    // next frame, for the code that sets the position at once.
+    let at_once = ["scroll_by", "scroll_to", "scrollbar_drag_started", "autoscroll"];
+    for ((name, jump, _), set) in jumps.into_iter().zip(sets) {
+        if !at_once.contains(&name) {
+            continue;
+        }
+        let mut cx = TestAppContext::single();
+        let scroller = Scroller::open(&mut cx, SETUP);
+        scroller.scroll_to(&mut cx, 1000.);
+        scroller.notch(&mut cx, -3.);
+        for _ in 0..4 {
+            scroller.frame(&mut cx, AT_60_HZ);
+        }
+        jump(&scroller, &mut cx);
+        scroller.notch(&mut cx, -3.);
+        assert_eq!(scroller.targets(&mut cx), vec![point(0., -100.)], "{name}");
+        scroller.settle(&mut cx, AT_60_HZ);
+        assert_near(scroller.y(), set + 100., &format!("{name}, then a notch"));
     }
 }
 
@@ -1111,20 +1149,28 @@ fn list_glide_on_layers(
 /// window draws them. Checks that each frame runs the glide's tick and
 /// nothing else that waits for a frame (an animation frame asked for would),
 /// that nothing asks for the window to be drawn again whole (`refresh`), and
-/// that the window is drawn at most once a frame (not at all when the step
-/// waits). Returns what each frame drawn painted and hit tested, and whether
-/// it composited the list on its scroll layer.
+/// that the window is drawn once in a frame that moves the list to another
+/// device pixel or lands it, and not at all in one whose step waits. Returns
+/// what each frame drawn painted and hit tested, and whether it composited
+/// the list on its scroll layer.
 fn list_glide_frames(
     cx: &mut TestAppContext,
     scroller: &Scroller,
     lines: f32,
 ) -> Vec<(Vec<String>, bool)> {
+    let pixel = |cx: &mut TestAppContext| {
+        let scale = cx
+            .update_window(scroller.window, |_, window, _| window.scale_factor())
+            .unwrap();
+        crate::util::round_half_toward_zero(scroller.y() as f32 * scale)
+    };
     let mut frames = Vec::new();
     let mut ticks = 0;
     while ticks == 0 || scroller.glides(cx) > 0 {
         let notch = ticks == 0;
         ticks += 1;
         let drawn_before = scroller.draws(cx);
+        let (pixel_before, y_before) = (pixel(cx), scroller.y());
         cx.executor()
             .advance_clock(if notch { AT_60_HZ / 2 } else { AT_60_HZ });
         let (ran, refreshing) = cx
@@ -1149,7 +1195,9 @@ fn list_glide_frames(
         assert!(!refreshing, "frame {ticks}: not drawn whole");
         cx.run_until_parked();
         let drawn = scroller.draws(cx) - drawn_before;
-        assert!(drawn <= 1, "frame {ticks}: drawn {drawn} times");
+        let landed = scroller.glides(cx) == 0 && scroller.y() != y_before;
+        let expected = u64::from(pixel(cx) != pixel_before || landed);
+        assert_eq!(drawn, expected, "frame {ticks}: drawn {drawn} times");
         assert!(ticks < 100, "the glide never settled");
         if drawn == 0 {
             continue;
