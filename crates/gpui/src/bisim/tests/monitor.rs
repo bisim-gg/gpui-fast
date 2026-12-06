@@ -1261,6 +1261,7 @@ fn gpu_frame(micros: u64) -> monitor::GpuPasses {
 fn report(micros: u64, dropped: u64, text_bytes: Option<u64>) -> monitor::GpuReport {
     monitor::GpuReport {
         frame: Some(gpu_frame(micros)),
+        late: None,
         dropped,
         present_wait: Duration::from_micros(10),
         memory: text_bytes.map(|text| monitor::GpuMemory {
@@ -1273,9 +1274,9 @@ fn report(micros: u64, dropped: u64, text_bytes: Option<u64>) -> monitor::GpuRep
 }
 
 /// A renderer's reports add up for the window whose atlas it names: frames,
-/// drops, passes and the waits in its presents summed, its last frames kept
-/// in order, the memory replaced only when counted; and they go with the
-/// window.
+/// drops and passes summed, its last frames kept in order (a frame read late
+/// before the frame read with it), the memory replaced only when counted;
+/// and they go with the window.
 #[test]
 fn a_renderers_gpu_reports_add_up_for_its_window_and_go_with_it() {
     let _serial = serial();
@@ -1302,8 +1303,10 @@ fn a_renderers_gpu_reports_add_up_for_its_window_and_go_with_it() {
     assert_eq!(gpu(&mut cx, first), (None, Vec::new()));
 
     monitor::set_enabled(true);
-    monitor::publish_gpu(first_key, report(100, 0, Some(1024)));
-    monitor::publish_gpu(first_key, report(300, 2, None));
+    // Not counted yet: no memory, never a 0.
+    monitor::publish_gpu(first_key, report(100, 0, None));
+    assert_eq!(gpu(&mut cx, first).0.unwrap().memory, None);
+    monitor::publish_gpu(first_key, report(300, 2, Some(1024)));
     monitor::publish_gpu(
         first_key,
         monitor::GpuReport {
@@ -1311,21 +1314,37 @@ fn a_renderers_gpu_reports_add_up_for_its_window_and_go_with_it() {
             ..report(0, 1, Some(4096))
         },
     );
+    monitor::publish_gpu(
+        first_key,
+        monitor::GpuReport {
+            late: Some(gpu_frame(500)),
+            ..report(200, 0, None)
+        },
+    );
     monitor::publish_gpu(second_key, report(50, 0, Some(8)));
     let (sample, frames) = gpu(&mut cx, first);
     let sample = sample.unwrap();
-    assert_eq!(frames, vec![gpu_frame(100), gpu_frame(300)]);
-    assert_eq!(sample.frames, 2);
+    assert_eq!(
+        frames,
+        vec![
+            gpu_frame(100),
+            gpu_frame(300),
+            gpu_frame(500),
+            gpu_frame(200)
+        ]
+    );
+    assert_eq!(sample.frames, 4);
     assert_eq!(sample.dropped, 3);
-    assert_eq!(sample.presents, 3);
-    assert_eq!(sample.present_wait, Duration::from_micros(30));
-    assert_eq!(sample.passes.text, Duration::from_micros(400));
-    assert_eq!(sample.passes.total(), Duration::from_micros(400));
-    assert_eq!(sample.memory.text, 4096);
+    assert_eq!(sample.passes.text, Duration::from_micros(1100));
+    assert_eq!(sample.passes.total(), Duration::from_micros(1100));
+    assert_eq!(sample.memory.map(|memory| memory.text), Some(4096));
     assert_eq!(sample.adapter_luid, 7);
     let (second_sample, second_frames) = gpu(&mut cx, second);
     assert_eq!(second_frames, vec![gpu_frame(50)]);
-    assert_eq!(second_sample.unwrap().memory.text, 8);
+    assert_eq!(
+        second_sample.unwrap().memory.map(|memory| memory.text),
+        Some(8)
+    );
 
     // A window keeps its last 240 frames.
     for micros in 0..300 {
@@ -1347,6 +1366,109 @@ fn a_renderers_gpu_reports_add_up_for_its_window_and_go_with_it() {
 
     monitor::set_enabled(false);
     assert_eq!(gpu(&mut cx, first), (None, Vec::new()));
+}
+
+/// A renderer that moves to another adapter (a lost device replaced on
+/// another) starts its frames and their counts again: the frames read on the
+/// adapter before are not this one's, nor are the old device's frames in
+/// flight dropped with it. Its passes keep adding up, and its memory stays
+/// until counted again.
+#[test]
+fn a_renderer_on_another_adapter_starts_its_frames_again() {
+    let _serial = serial();
+    let mut cx = test_context();
+    let window = cx.add_window(|_, _| Line { tick: 0 });
+    let key = cx
+        .update_window(window.into(), |_, window, _| {
+            monitor::atlas_key(&window.sprite_atlas)
+        })
+        .unwrap();
+    let gpu = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, _| {
+            (monitor::gpu(window).unwrap(), monitor::gpu_frames(window))
+        })
+        .unwrap()
+    };
+    let on = |luid: u64, micros: u64, dropped: u64| monitor::GpuReport {
+        adapter_luid: luid,
+        ..report(micros, dropped, None)
+    };
+    monitor::set_enabled(true);
+    monitor::publish_gpu(key, on(7, 100, 0));
+    monitor::publish_gpu(key, on(7, 300, 1));
+    monitor::publish_gpu(key, report(0, 0, Some(64)));
+    let (sample, frames) = gpu(&mut cx);
+    assert_eq!((sample.frames, sample.dropped, frames.len()), (3, 1, 3));
+
+    // The first report on the new adapter: its frame only, its drops (the
+    // old device's frames in flight) left out.
+    monitor::publish_gpu(key, on(9, 50, 3));
+    let (sample, frames) = gpu(&mut cx);
+    assert_eq!(frames, vec![gpu_frame(50)]);
+    assert_eq!((sample.frames, sample.dropped), (1, 0));
+    assert_eq!(sample.adapter_luid, 9);
+    assert_eq!(sample.passes.text, Duration::from_micros(450));
+    assert_eq!(sample.memory.map(|memory| memory.text), Some(64));
+    // Then as before.
+    monitor::publish_gpu(key, on(9, 70, 2));
+    let (sample, frames) = gpu(&mut cx);
+    assert_eq!(frames, vec![gpu_frame(50), gpu_frame(70)]);
+    assert_eq!((sample.frames, sample.dropped), (2, 2));
+}
+
+/// The time a present waited in the swap chain's present is the one the
+/// window's renderer reported inside it: added to the window's presents and
+/// given to the frame drawn before it, within the present's own time. A
+/// present with no report waited for nothing known, and a report published
+/// outside a window's present is no present's.
+#[test]
+fn a_presents_wait_is_the_one_its_renderer_reported_inside_it() {
+    let _serial = serial();
+    let mut cx = test_context();
+    let window = cx.add_window(|_, _| Line { tick: 0 });
+    let id = window.window_id();
+    let key = cx
+        .update_window(window.into(), |_, window, _| {
+            monitor::atlas_key(&window.sprite_atlas)
+        })
+        .unwrap();
+    let waited = |micros: u64| monitor::GpuReport {
+        present_wait: Duration::from_micros(micros),
+        ..report(0, 0, None)
+    };
+    monitor::set_enabled(true);
+    redraw(&mut cx, window);
+    redraw(&mut cx, window);
+
+    // The renderer's report comes inside the window's present.
+    let timer = monitor::present_timer(id);
+    spin(Duration::from_micros(200));
+    monitor::publish_gpu(key, waited(150));
+    drop(timer);
+    let presents = monitor::presents(id);
+    assert_eq!(presents.count, 1);
+    assert_eq!(presents.wait, Duration::from_micros(150));
+    assert!(presents.time >= presents.wait);
+    let frame = *monitor::frames(id).last().unwrap();
+    assert_eq!(frame.present, Some(presents.time));
+    assert_eq!(frame.present_wait, Some(Duration::from_micros(150)));
+
+    // A report outside a present, then a present with none.
+    monitor::publish_gpu(key, waited(900));
+    redraw(&mut cx, window);
+    drop(monitor::present_timer(id));
+    let presents = monitor::presents(id);
+    assert_eq!(presents.count, 2);
+    assert_eq!(presents.wait, Duration::from_micros(150));
+    assert_eq!(monitor::frames(id).last().unwrap().present_wait, None);
+
+    // Never more than the present itself took.
+    redraw(&mut cx, window);
+    let timer = monitor::present_timer(id);
+    monitor::publish_gpu(key, waited(1_000_000));
+    drop(timer);
+    let frame = *monitor::frames(id).last().unwrap();
+    assert_eq!(frame.present_wait, frame.present);
 }
 
 /// The glass passes and every pass add up.

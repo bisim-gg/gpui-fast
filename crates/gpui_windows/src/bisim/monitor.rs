@@ -11,13 +11,17 @@
 //! its timestamps, from its first mark to its present ([`presenting`]), which
 //! ends it with one more timestamp. Its timestamps are at most [`STAMPS`]: a
 //! frame whose kind changes more often counts the rest of its work as other.
-//! A frame is read three frames after it was drawn, through `GetData` with
-//! `D3D11_ASYNC_GETDATA_DONOTFLUSH`, never waiting: one the GPU has not
-//! finished then, or whose clock changed during it (disjoint), is dropped and
-//! counted, never read as nothing. So [`GpuTimer`] keeps a ring of four
-//! frames ([`SLOTS`]), each with its queries, made as first needed and kept,
-//! with their `ID3D11Asynchronous` casts and the device that made them; on
-//! another device (a lost one replaced) the ring is made again.
+//! A frame is read three frames after it was drawn, at that present, through
+//! `GetData` with `D3D11_ASYNC_GETDATA_DONOTFLUSH`, never waiting. One the
+//! GPU has not finished then stays in its slot and is read again as the next
+//! frame begins there, once that present has returned (with three frames
+//! queued, the swap chain's present waits for the oldest to finish), so a
+//! slow frame is not the one left out; one still not finished then, or whose
+//! clock changed during it (disjoint), is dropped and counted, never read as
+//! nothing. So [`GpuTimer`] keeps a ring of four frames ([`SLOTS`]), each
+//! with its queries, made as first needed and kept, with their
+//! `ID3D11Asynchronous` casts and the device that made them; on another
+//! device (a lost one replaced) the ring is made again.
 //!
 //! **One frame at a time.** One disjoint query is open at a time, process
 //! wide ([`OPEN`]): every window draws on the main thread and the same
@@ -240,6 +244,9 @@ struct Ring {
     open: Option<u64>,
     /// Whether the last batch drawn was a scroll layer tile's.
     in_tiles: bool,
+    /// A frame not ready when it was due, read as the frame that takes its
+    /// slot began, for the next report.
+    late: Option<GpuPasses>,
     /// Frames dropped since the last report.
     dropped: u64,
     /// When the memory was last counted.
@@ -308,35 +315,43 @@ fn read<T: Default>(context: &ID3D11DeviceContext, query: &ID3D11Asynchronous) -
 }
 
 /// A frame's passes from its readings: its clock's (the disjoint query's)
-/// and its timestamps' (`stamp(i)`, one more than `kinds`). `None`, the frame
-/// dropped, when any reading is not ready or failed, the clock changed
-/// during the frame or gives no frequency, or a timestamp is earlier than
-/// the one before.
+/// and its timestamps' (`stamp(i)`, one more than `kinds`). Not ready when a
+/// reading is not ready yet (the GPU has not finished the frame); failed, the
+/// frame dropped, when a reading failed, the clock changed during the frame
+/// or gives no frequency, or a timestamp is earlier than the one before.
 fn passes(
     clock: Read<D3D11_QUERY_DATA_TIMESTAMP_DISJOINT>,
     kinds: &[Kind],
     mut stamp: impl FnMut(usize) -> Read<u64>,
-) -> Option<GpuPasses> {
-    let Read::Ready(clock) = clock else {
-        return None;
+) -> Read<GpuPasses> {
+    let clock = match clock {
+        Read::Ready(clock) => clock,
+        Read::NotReady => return Read::NotReady,
+        Read::Failed => return Read::Failed,
     };
     if clock.Disjoint.as_bool() || clock.Frequency == 0 {
-        return None;
+        return Read::Failed;
     }
-    let Read::Ready(mut last) = stamp(0) else {
-        return None;
+    let mut last = match stamp(0) {
+        Read::Ready(time) => time,
+        Read::NotReady => return Read::NotReady,
+        Read::Failed => return Read::Failed,
     };
     let mut passes = GpuPasses::default();
     for (index, kind) in kinds.iter().enumerate() {
-        let Read::Ready(time) = stamp(index + 1) else {
-            return None;
+        let time = match stamp(index + 1) {
+            Read::Ready(time) => time,
+            Read::NotReady => return Read::NotReady,
+            Read::Failed => return Read::Failed,
         };
-        let ticks = time.checked_sub(last)?;
+        let Some(ticks) = time.checked_sub(last) else {
+            return Read::Failed;
+        };
         let nanos = ticks as u128 * 1_000_000_000 / clock.Frequency as u128;
         kind.add_to(&mut passes, Duration::from_nanos(nanos as u64));
         last = time;
     }
-    Some(passes)
+    Read::Ready(passes)
 }
 
 impl GpuTimer {
@@ -352,6 +367,7 @@ impl GpuTimer {
                 next: 0,
                 open: None,
                 in_tiles: false,
+                late: None,
                 dropped,
                 counted_at: None,
                 adapter: None,
@@ -386,7 +402,8 @@ impl GpuTimer {
     }
 
     /// Ends the frame being drawn, reads the one three frames back, counts
-    /// the memory when due (`census`), and says it all in a report.
+    /// the memory when due (`census`), and says it all in a report, with a
+    /// frame read late since the last one.
     fn present(
         &mut self,
         device: &ID3D11Device,
@@ -399,6 +416,7 @@ impl GpuTimer {
         if ring.end_frame() {
             report.frame = ring.read_next();
         }
+        report.late = ring.late.take();
         let now = Instant::now();
         if ring
             .counted_at
@@ -465,9 +483,11 @@ impl Ring {
         slot.used = used + 1;
     }
 
-    /// Opens a frame of `owner` whose work begins as `kind`.
+    /// Opens a frame of `owner` whose work begins as `kind`, in the slot of a
+    /// frame not ready when it was due, which is read first.
     fn begin(&mut self, owner: usize, kind: Kind) {
         let index = self.next;
+        self.read_late(index);
         let (Some(disjoint), Some(stamp)) = (self.disjoint(index), self.stamp(index, 0)) else {
             return;
         };
@@ -518,33 +538,81 @@ impl Ring {
     }
 
     /// Reads the frame in the slot the next frame takes, presented three
-    /// frames back, and frees the slot: `None` when there is none, or it is
-    /// dropped.
+    /// frames back, before the swap chain presents: `None` when there is
+    /// none, it is dropped (freeing the slot), or the GPU has not finished it
+    /// yet, when it stays in its slot until the next frame begins there
+    /// (`read_late`), once this present has returned.
     fn read_next(&mut self) -> Option<GpuPasses> {
-        let slot = &mut self.slots[self.next];
-        if !std::mem::take(&mut slot.presented) {
-            return None;
+        match self.read_slot(self.next) {
+            Read::Ready(frame) => Some(frame),
+            Read::NotReady => None,
+            Read::Failed => {
+                self.dropped += 1;
+                None
+            }
         }
-        let used = std::mem::take(&mut slot.used);
-        let disjoint = slot.disjoint.as_ref()?;
+    }
+
+    /// Reads the frame left in slot `index` because the GPU had not finished
+    /// it when it was due, as the next frame begins there: the present it was
+    /// due at has returned, and with three frames queued (DXGI's default) the
+    /// swap chain's present waits for the oldest to finish. Kept for the next
+    /// report (`late`), or dropped; either way the slot is free.
+    fn read_late(&mut self, index: usize) {
+        if !self.slots[index].presented {
+            return;
+        }
+        match self.read_slot(index) {
+            // One frame is late at most between two reports.
+            Read::Ready(frame) => {
+                if self.late.replace(frame).is_some() {
+                    self.dropped += 1;
+                }
+            }
+            Read::NotReady => {
+                let slot = &mut self.slots[index];
+                slot.presented = false;
+                slot.used = 0;
+                self.dropped += 1;
+            }
+            Read::Failed => self.dropped += 1,
+        }
+    }
+
+    /// The frame presented in slot `index`: freed once read or failed, kept
+    /// while not ready. A slot holding none reads as not ready, and stays
+    /// free.
+    fn read_slot(&mut self, index: usize) -> Read<GpuPasses> {
+        let slot = &mut self.slots[index];
+        if !slot.presented {
+            return Read::NotReady;
+        }
+        let Some(disjoint) = slot.disjoint.as_ref() else {
+            slot.presented = false;
+            slot.used = 0;
+            return Read::Failed;
+        };
         let context = &self.context;
-        let read = passes(read(context, disjoint), &slot.kinds[..used], |index| {
+        let read = passes(read(context, disjoint), &slot.kinds[..slot.used], |index| {
             read(context, &slot.stamps[index])
         });
-        if read.is_none() {
-            self.dropped += 1;
+        if !matches!(read, Read::NotReady) {
+            slot.presented = false;
+            slot.used = 0;
         }
         read
     }
 
     /// The frames this ring has in flight, which go with it: the open one
-    /// (ended) and those not read yet.
+    /// (ended), those not read yet and one read late not yet reported.
     fn in_flight(mut self: Box<Self>) -> u64 {
         let open = self.open.take().map_or(0, |serial| {
             close(serial, true);
             1
         });
-        open + self.slots.iter().filter(|slot| slot.presented).count() as u64 + self.dropped
+        open + self.slots.iter().filter(|slot| slot.presented).count() as u64
+            + u64::from(self.late.is_some())
+            + self.dropped
     }
 
     fn disjoint(&mut self, index: usize) -> Option<ID3D11Asynchronous> {
@@ -636,8 +704,9 @@ pub(crate) fn note(target: &Target<'_>, timer: &mut GpuTimer, kind: Kind) {
 /// `DirectXRenderer::present`'s hook, before the swap chain presents: ends
 /// the frame, reads the one three frames back and counts the memory when
 /// due, and reports it all once the present returns, with the time the
-/// present took ([`Presenting`]). Off, two relaxed loads, and the first
-/// present after the monitor turns off drops every query.
+/// present took ([`Presenting`]), which the window's present timer takes.
+/// Off, two relaxed loads, and the first present after the monitor turns off
+/// drops every query.
 #[inline]
 pub(crate) fn presenting(renderer: &mut DirectXRenderer) -> Presenting {
     if !on() {

@@ -601,24 +601,29 @@ fn clock(frequency: u64, disjoint: bool) -> Read<D3D11_QUERY_DATA_TIMESTAMP_DISJ
 fn a_frame_read_is_its_spans_by_kind() {
     let stamps = [100u64, 1_100, 1_600, 4_600, 4_700];
     let kinds = [Kind::Shapes, Kind::Text, Kind::Shapes, Kind::Other];
-    let read = passes(clock(1_000_000, false), &kinds, |index| {
+    let Read::Ready(read) = passes(clock(1_000_000, false), &kinds, |index| {
         Read::Ready(stamps[index])
-    })
-    .expect("read");
+    }) else {
+        panic!("read");
+    };
     assert_eq!(read.shapes, Duration::from_micros(4_000));
     assert_eq!(read.text, Duration::from_micros(500));
     assert_eq!(read.other, Duration::from_micros(100));
     assert_eq!(read.total(), Duration::from_micros(4_600));
 }
 
-/// A frame the GPU has not finished, or whose reading failed, is dropped,
-/// never read as nothing: its clock or any of its timestamps.
+/// A frame the GPU has not finished (its clock or any of its timestamps not
+/// ready) reads as not ready, to be read again, and one whose reading failed
+/// as failed, to be dropped: never as nothing.
 #[test]
-fn a_frame_not_ready_is_dropped_never_read_as_nothing() {
+fn a_frame_not_ready_is_never_read_as_nothing() {
     let kinds = [Kind::Shapes, Kind::Text];
     let ready = |index: usize| Read::Ready(100 * index as u64);
-    assert!(passes(Read::NotReady, &kinds, ready).is_none());
-    assert!(passes(Read::Failed, &kinds, ready).is_none());
+    assert!(matches!(
+        passes(Read::NotReady, &kinds, ready),
+        Read::NotReady
+    ));
+    assert!(matches!(passes(Read::Failed, &kinds, ready), Read::Failed));
     for missing in 0..=kinds.len() {
         for reading in [Read::NotReady, Read::Failed] {
             let read = passes(clock(1_000, false), &kinds, |index| {
@@ -628,22 +633,38 @@ fn a_frame_not_ready_is_dropped_never_read_as_nothing() {
                     ready(index)
                 }
             });
-            assert!(read.is_none(), "timestamp {missing} {reading:?}");
+            let same = matches!(
+                (read, reading),
+                (Read::NotReady, Read::NotReady) | (Read::Failed, Read::Failed)
+            );
+            assert!(same, "timestamp {missing} {reading:?}: {read:?}");
         }
     }
-    assert!(passes(clock(1_000, false), &kinds, ready).is_some());
+    assert!(matches!(
+        passes(clock(1_000, false), &kinds, ready),
+        Read::Ready(_)
+    ));
 }
 
 /// A frame whose clock changed during it (disjoint), whose clock gives no
-/// frequency, or whose timestamps go back is dropped.
+/// frequency, or whose timestamps go back fails, and is dropped.
 #[test]
 fn a_disjoint_frame_is_dropped() {
     let kinds = [Kind::Pictures];
     let ready = |index: usize| Read::Ready(10 + 10 * index as u64);
-    assert!(passes(clock(1_000, true), &kinds, ready).is_none());
-    assert!(passes(clock(0, false), &kinds, ready).is_none());
+    assert!(matches!(
+        passes(clock(1_000, true), &kinds, ready),
+        Read::Failed
+    ));
+    assert!(matches!(
+        passes(clock(0, false), &kinds, ready),
+        Read::Failed
+    ));
     let back = |index: usize| Read::Ready(100 - 10 * index as u64);
-    assert!(passes(clock(1_000, false), &kinds, back).is_none());
+    assert!(matches!(
+        passes(clock(1_000, false), &kinds, back),
+        Read::Failed
+    ));
 }
 
 /// The open frame is known by the address of its renderer's atlas, which is
@@ -711,13 +732,17 @@ fn a_frame_is_read_three_frames_after_its_present() {
     }
 }
 
-/// A frame read while the GPU has not finished it is dropped and counted,
-/// never read as nothing: here, read before it was handed to the GPU. A
-/// driver that hands work over by itself (Intel's) may have finished it
-/// already: then it is read whole. At least one device (WARP, NVIDIA's)
-/// shows the frame not ready.
+/// A frame the GPU has not finished when it is due (here, read before it was
+/// even handed to the GPU) is not dropped, never read as nothing: it stays in
+/// its slot and is read as the next frame begins there, once the present it
+/// was due at has returned (here, a flush and a wait for the GPU, as the swap
+/// chain's present waits for the oldest of three frames queued), and is
+/// reported at that frame's present. So the frames left out are not the
+/// slowest. A driver that hands work over by itself (Intel's) may have
+/// finished it already: then it is read when due. At least one device
+/// (WARP, NVIDIA's) shows the frame not ready.
 #[test]
-fn a_frame_the_gpu_has_not_finished_is_dropped() {
+fn a_frame_the_gpu_has_not_finished_when_due_is_read_as_the_next_frame_begins() {
     let monitor = monitor();
     monitor.set(true);
     let mut not_ready = Vec::new();
@@ -731,41 +756,61 @@ fn a_frame_the_gpu_has_not_finished_is_dropped() {
         let report = harness.present_unflushed();
         assert_eq!(report.frame, None, "{name}");
         let ring = harness.frame.bisim_monitor.ring.as_mut().expect("a ring");
-        let disjoint = ring.slots[presented]
-            .disjoint
-            .clone()
-            .expect("the frame's clock");
-        let clock = super::read::<D3D11_QUERY_DATA_TIMESTAMP_DISJOINT>(&ring.context, &disjoint);
-        // Read it now, as if three frames had passed.
-        let next = std::mem::replace(&mut ring.next, presented);
-        let read = ring.read_next();
-        ring.next = next;
-        assert!(!ring.slots[presented].presented, "{name}: the slot is free");
-        match clock {
-            Read::NotReady => {
-                assert_eq!(read, None, "{name}");
-                assert_eq!(ring.dropped, 1, "{name}");
-                not_ready.push(name.clone());
+        // Due now, as if three frames had passed: the next frame takes its
+        // slot.
+        ring.next = presented;
+        let due = ring.read_next();
+        let pending = ring.slots[presented].presented;
+        if pending {
+            assert_eq!(due, None, "{name}");
+            assert_eq!(ring.dropped, 0, "{name}: not dropped");
+            not_ready.push(name.clone());
+        } else {
+            eprintln!("{name}: the frame was finished at once");
+            match due {
+                Some(frame) => assert!(frame.total() > Duration::ZERO, "{name}: {frame:?}"),
+                None => assert_eq!(ring.dropped, 1, "{name}"),
             }
-            Read::Ready(_) => {
-                eprintln!("{name}: the frame was finished at once");
-                match read {
-                    Some(frame) => {
-                        assert!(frame.total() > Duration::ZERO, "{name}: {frame:?}");
-                        assert_eq!(ring.dropped, 0, "{name}");
-                    }
-                    None => assert_eq!(ring.dropped, 1, "{name}"),
-                }
-            }
-            Read::Failed => panic!("{name}: reading the clock failed"),
         }
         let dropped = ring.dropped;
+        // The present returns.
         unsafe { harness.context.Flush() };
         harness.finish();
+        harness.draw(&scene);
+        let ring = harness.timer().ring.as_ref().expect("a ring");
+        assert_eq!(ring.late.is_some(), pending, "{name}");
+        assert!(!ring.slots[presented].presented, "{name}: the slot is free");
         let report = harness.present();
-        assert_eq!(report.dropped, dropped, "{name}: the drop is reported");
+        harness.finish();
+        assert_eq!(report.dropped, dropped, "{name}");
+        if pending {
+            let late = report.late.expect("read late, reported");
+            assert!(late.total() > Duration::ZERO, "{name}: {late:?}");
+            assert!(late.shapes > Duration::ZERO, "{name}: {late:?}");
+        } else {
+            assert_eq!(report.late, None, "{name}");
+        }
+
+        // Due again and still not finished as the next frame begins (no
+        // flush between): dropped then, unless the driver handed it over.
+        harness.draw(&scene);
+        let presented = harness.timer().ring.as_ref().expect("a ring").next;
+        harness.present_unflushed();
+        let ring = harness.frame.bisim_monitor.ring.as_mut().expect("a ring");
+        ring.next = presented;
+        let due = ring.read_next();
+        if ring.slots[presented].presented {
+            harness.draw(&scene);
+            let ring = harness.timer().ring.as_ref().expect("a ring");
+            assert_ne!(ring.late.is_some(), ring.dropped == 1, "{name}");
+        } else {
+            assert!(due.is_some() || ring.dropped == 1, "{name}");
+        }
+        unsafe { harness.context.Flush() };
+        harness.present();
+        harness.finish();
     }
-    eprintln!("not ready at once on: {not_ready:?}");
+    eprintln!("not ready when due on: {not_ready:?}");
     assert!(!any || !not_ready.is_empty());
 }
 
