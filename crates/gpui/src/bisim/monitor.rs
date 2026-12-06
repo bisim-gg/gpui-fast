@@ -532,8 +532,7 @@ pub fn frame_memory(window: &Window, cx: &App) -> FrameMemory {
         .map_or(0, |arena| arena.capacity());
     FrameMemory {
         arena,
-        scenes: scene_bytes(&window.rendered_frame.scene)
-            + scene_bytes(&window.next_frame.scene),
+        scenes: scene_bytes(&window.rendered_frame.scene) + scene_bytes(&window.next_frame.scene),
     }
 }
 

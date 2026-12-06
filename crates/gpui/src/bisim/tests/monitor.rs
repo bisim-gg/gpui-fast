@@ -1828,9 +1828,11 @@ struct Squares {
 
 impl Render for Squares {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().flex().flex_wrap().children(
-            (0..self.n).map(|ix| div().size(px(2.)).bg(PALETTE[ix % PALETTE.len()])),
-        )
+        div()
+            .size_full()
+            .flex()
+            .flex_wrap()
+            .children((0..self.n).map(|ix| div().size(px(2.)).bg(PALETTE[ix % PALETTE.len()])))
     }
 }
 
