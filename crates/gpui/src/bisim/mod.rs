@@ -2,7 +2,8 @@
 //! text and layout (Persian), the glass material (`glass`), run sizes
 //! (`run_size`), where a tooltip stands (`tooltip`) and the smooth wheel
 //! (`smooth_scroll`), which glides on Bisim Glide (`glide`), sampled when
-//! each frame will be on screen (`frame_clock`).
+//! each frame will be on screen (`frame_clock`), and the performance
+//! monitor's core (`monitor`, exported as `gpui::bisim_monitor`).
 //!
 //! gpui-fast is a fork of Zed's GPUI that keeps merging upstream; Bisim's
 //! fork keeps merging gpui-fast the same way. So this module follows
@@ -18,6 +19,7 @@ pub(crate) mod frame_clock;
 pub(crate) mod glass;
 pub(crate) mod glide;
 pub(crate) mod line_notes;
+pub mod monitor;
 pub(crate) mod reorder;
 pub(crate) mod run_size;
 pub(crate) mod smooth_scroll;

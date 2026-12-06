@@ -1,4 +1,4 @@
-# Bisim's changes: right-to-left text, layout and fonts, run sizes, glass, and the smooth wheel
+# Bisim's changes: right-to-left text, layout and fonts, run sizes, glass, the smooth wheel, and the performance monitor
 
 Bisim (بی‌سیم) is a chat app whose first language is Persian. Its fork of
 gpui-fast adds what GPUI lacks for that: bidirectional text (Unicode UAX #9)
@@ -8,8 +8,11 @@ where the conflicts will be. It also adds a glass material, an element's
 background showing what is painted behind it blurred, as iOS draws its
 controls ("Liquid Glass"); see [Glass](#glass); a text run in a size of
 its own, smaller inline code inside a line; see [Run sizes](#run-sizes);
-and a mouse wheel that glides, on Bisim's own motion model, Bisim Glide;
-see [Smooth wheel scrolling](#smooth-wheel-scrolling). It follows
+a mouse wheel that glides, on Bisim's own motion model, Bisim Glide;
+see [Smooth wheel scrolling](#smooth-wheel-scrolling); and the core of a
+performance monitor an app shows in a window of its own, what each
+window's frames and each part of the app cost; see
+[Performance monitor](#performance-monitor). It follows
 gpui-fast's own rule for `fast/` (`docs/upstream-sync.md`): Bisim's code
 lives in `crates/<crate>/src/bisim/`, one file per topic, and files we
 share with upstream only call into it, naming it by its full path
@@ -269,6 +272,13 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
   `WrappedLine::x_ranges_for_range`, `WrappedLine::paragraph_direction` (the
   base a line was shaped with, forced or its own), and the bidi-aware shadows
   listed above.
+- The performance monitor's core (`bisim::monitor`), exported as the module
+  `gpui::bisim_monitor`: `set_enabled`, `enabled`, `counters` (`Counters`),
+  `layout_clock`, `frames` (`Frame`, `FRAMES`), `presents` (`Presents`),
+  `part` (`Part`), `parts` (`PartTime`) and `gpu` (`GpuSample`,
+  `GpuPasses`, `GpuMemory`). Hidden from the docs, for renderer crates:
+  `publish_gpu` and `atlas_key`. See
+  [Performance monitor](#performance-monitor).
 
 `LineLayout`, `ShapedRun` and `ShapedGlyph` keep upstream's fields: GPUI Kit
 builds them with exhaustive struct literals (`tab_stops.rs`, `inline.rs`), so
@@ -324,11 +334,15 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/fast/layers/policy.rs` | `last_decision` is no longer `#[cfg(test)]`; `decide` takes `bisim::smooth_scroll::glide_bypasses` as one more operand of `jumped` (one line after it) | the wheel trace logs what a container's scroll layer did in each frame of a glide; a list a glide moves under a moving pointer is not painted again before every move |
 | `crates/gpui_windows/src/system_settings.rs` | `WindowsSystemSettings::update` reads the wheel settings again when `bisim::wheel_settings::changed` says so (a guard in place of upstream's arm), which matches the SET actions only | `WM_SETTINGCHANGE` carries the SET action of a change (`SPI_SETWHEELSCROLLLINES`, `SPI_SETWHEELSCROLLCHARS`), not the GET ones upstream matched, so a new number of lines a notch scrolls was read only when the app started again |
 | `crates/gpui/src/fast/layers/hover_freeze.rs` | `frozen` also holds while `bisim::smooth_scroll::holds_hover` says a glide runs in the window (one more operand in its condition) | hover held still under a still pointer for as long as a glide moves rows under it, not 100 ms after its last notch |
+| `crates/gpui/src/gpui.rs`, performance monitor | `pub use bisim::monitor as bisim_monitor;` | public API |
+| `crates/gpui/src/window.rs`, performance monitor | `Window::draw` calls `bisim::monitor::frame_drawn` after `self.needs_present.set(true)`; `Window::present` holds the guard `bisim::monitor::present_timer` from just before `fast::composition::present` | the monitor keeps each frame as it ends, and times each present |
+| `crates/gpui/src/fast/stats.rs` | `FramePhaseTimes`' `build`, `prepaint` and `paint` are `pub(crate)` | the monitor reads a frame's phases without `test-support`, where `Window::layout_stats` is not compiled |
+| `crates/gpui/src/fast/text.rs`, performance monitor | `LineShaping`'s `lines_shaped`, `shape_nanos` and `shape_timed` are `pub(crate)` | the monitor reads the lines shaped and their time, and turns that timing on and off |
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
 
 New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
 `direction.rs`, `frame_clock.rs`, `glass.rs`, `glide.rs`, `line_notes.rs`,
-`reorder.rs`, `run_size.rs`, `smooth_scroll.rs`, `text_direction.rs`,
+`monitor.rs`, `reorder.rs`, `run_size.rs`, `smooth_scroll.rs`, `text_direction.rs`,
 `text_hit.rs`, `tooltip.rs`, `tests/`),
 `crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `glass/mod.rs`,
 `glass/glass.hlsl`, `glass/tests.rs`, `run_size.rs`, `shape.rs`,
@@ -406,6 +420,22 @@ dependency takes the workspace's features, which already include
   what a wheel event does to the freeze (`note_wheel`), check that a zero
   `Lines` event still holds hover and draws the window again once, as
   `smooth_scroll`'s tick relies on when the last glide settles.
+- `window.rs`, `Window::draw`: `bisim::monitor::frame_drawn` must stay
+  after the frame is finished (the layout engine cleared, the frames
+  swapped, the focus listeners run), so the counters it diffs hold the whole
+  frame; `Window::present`: `present_timer`'s guard must be taken before
+  `fast::composition::present`. If gpui-fast moves or renames
+  `FramePhaseTimes`, `LineShaping`'s counters or `LayoutRetention`'s
+  `stats` and `timed`, follow it in `bisim::monitor::counters`, `switch_on`
+  and `switch_off`; `the_frames_kept_add_up_to_the_window_counters` compares
+  the monitor's frames with `Window::layout_stats`.
+- `element.rs`, `Element` and `ElementObject`: `bisim::monitor::Part`
+  forwards every method of `Element`, and `bisim::monitor::Timed` every
+  method of `ElementObject`. A method upstream adds to either must be
+  forwarded there too (one with a default body included, which compiles
+  without it), or a part is no longer drawn as its element alone. The gate
+  in `tests/monitor.rs` (`a_part_draws_as_its_element_alone_*`) is what
+  shows it.
 
 ## GPUI Kit
 
@@ -1267,6 +1297,121 @@ notch that would move a new glide less starts none) and `CUT` (1e-6 px:
 how far short of its step a container may stop before an edge is taken to
 have stopped it) are rounding slack.
 
+## Performance monitor
+
+Bisim's desktop app has a Performance monitor (in Developer Mode): a window
+of its own showing which parts of the app use memory, processor and
+graphics, live. The app reads what Windows says itself; what only GPUI
+knows comes from `bisim::monitor`, exported as the module
+`gpui::bisim_monitor`: each window's frames, its presents, the time each
+part of the app takes in them, and (once the renderer publishes them) the
+GPU's numbers. No crate was added, nor a Cargo feature: gpui's own
+`profiler` feature, which needs `hdrhistogram`, is not used.
+
+### What it keeps
+
+- **On and off.** `set_enabled(true)` creates a recorder on the thread that
+  calls it, the main thread, where windows draw; `set_enabled(false)` drops
+  it at once. Everything below lives in it, so off nothing is kept. The
+  state is per thread while on and off is per process, so tests that turn
+  it on hold one lock.
+- **A window's counters** (`counters`), which a window keeps whether the
+  monitor is on or not: the phase laps gpui-fast takes every frame (build,
+  prepaint, paint), the layout counters it counts every frame (views built
+  and drawn from last frame, nodes created and carried over, measurements),
+  the lines shaped, the layout nodes held, and two times kept only while
+  the window times them: the layout solve with its measurements
+  (`compute_layout_time`, also `layout_clock`) and the platform's shaping.
+- **Frames** (`frames`): `frame_drawn`, a hook at the end of `Window::draw`,
+  diffs the window's counters into a ring of its last 240 frames (`FRAMES`):
+  build, prepaint, paint, the layout solve, shaping, the present that
+  followed, views built and reused, nodes created and reused, measurements
+  and lines shaped. The first frame after the monitor turned on only starts
+  the count. A counter smaller than at the last frame was reset (a test's
+  `Window::reset_layout_stats`) and counts from zero.
+- **Presents** (`presents`): a guard around `fast::composition::present`
+  times each present on the CPU, encoding the scene and handing it to the
+  GPU, and gives its time to the frame drawn before it; a present with no
+  frame before it (an animation) counts on its own.
+- **The timing switches.** The layout solve and shaping are timed only in a
+  window whose `LayoutRetention::timed` and `LineShaping::shape_timed` are
+  on. A window being updated cannot be reached from another window's
+  update, and windows opened later must follow, so each window turns its
+  own on as its frame ends while the monitor is on, and notes that the
+  monitor did; its next frame is the first timed. Off, `PENDING_OFF` has each
+  window it noted turn them off at its next frame, and only those: a window
+  whose switches were on already (`Window::reset_layout_stats` turns them on
+  for good) keeps them. Turned on again before a window drew, the monitor
+  keeps its notes. `PENDING_OFF` clears once every window noted has turned
+  its switches off or has closed.
+- **Parts** (`part`, `parts`): `part(key, build)` wraps the element `build`
+  returns in `Part`, a delegate that forwards every method of `Element` to
+  it, wrapped on and off alike. While the monitor is on it times building
+  the element (in `part` itself) and its layout request, prepaint and paint
+  wherever they run, on a stack of the parts being timed: a part's own time
+  is its time less the parts inside it and less the layout solve that ran
+  inside it (the window's layout clock before and after), which count to
+  themselves and to the layout. A part inside a part hands its time to the
+  part around it without its layout solve, which the part around takes out
+  from its own clock, so nothing is taken out twice. The times add up per
+  window and key since the monitor turned on; the app diffs them each
+  second. An element already erased (an `AnyElement`, as `.children(menu)`
+  hands over) is drawn by a draw of its own already, and boxed as any other
+  element it would be drawn inside a second one, with a layout key and a
+  dispatch node of its own; so `Part::into_any` times it inside its own
+  draw instead (`Timed`, which forwards every method of `ElementObject`).
+- **GPU** (`publish_gpu`, `gpu`): a renderer publishes its numbers (frames
+  timed and dropped, GPU time by kind of batch, memory by owner, the
+  adapter) under the address of the window's sprite atlas (`atlas_key`), and
+  `gpu` finds them by the window's atlas. Nothing publishes yet: `gpui_windows`'
+  GPU timer is the next step, so `gpu` answers `None`.
+- **Closed windows.** Nothing tells the monitor a window closed, so at the
+  next frame any window draws, the frames, presents, parts, notes and GPU
+  numbers of windows that are gone go.
+
+### Cost
+
+- Off: `frame_drawn` is two relaxed loads (`ON`, `PENDING_OFF`) a drawn
+  frame in each window, `present_timer` one a present, `part` one as it
+  builds and one in each phase. Nothing is allocated, no clock is read and
+  no timing switch is touched: the window is as it was.
+- On: the window's counters copied once a frame and a frame pushed into
+  its ring (allocated once, 240 frames); two clock reads and a borrow of
+  the recorder for each phase of each part, and for its build; one clock
+  read before and after each present; and the timing the switches turn on,
+  one clock read around each layout computation and each measurement in
+  it, and around each line the platform shapes (only lines the caches
+  miss).
+
+### Known gaps of the monitor
+
+- A view notified alone is built again without the view around it
+  (`fast::splice`), so a part around the entity in its parent sees nothing
+  of that frame, which counts to no part. A part inside the view, around
+  what its `render` returns, counts it
+  (`a_view_built_again_alone_counts_to_the_part_inside_it_not_around_it`).
+- The window prepaints and paints a `deferred` element's child after
+  everything else, so a part around the `deferred` element counts only
+  building it and its layout request. Put the part inside it
+  (`a_part_inside_a_deferred_element_counts_its_draw_and_one_around_it_does_not`).
+- What the layout clock does not count stays in the part around it:
+  gpui-fast's replays of a node's logged measurements and its measurements
+  at a row's final width run outside `compute_layout_time`, and text an
+  element shapes as it asks for its layout or paints is shaped outside it
+  too. Shaping is timed apart (`Frame::shaping`) inside whatever part did it.
+- A part's time is wall time on the main thread: a part that waits (a lock,
+  a blocking call) counts the wait.
+- `Part<E>` is not `E`: a parent that looks for a child by its type
+  (`AnyElement::downcast_mut`) does not find a wrapped one, unless it was
+  erased before it was wrapped. GPUI Kit's input groups do; parts wrap whole
+  areas of an app, not the children of such controls.
+- `Window::reset_layout_stats` called while the monitor is on, in a window
+  the monitor turned timing on in, is undone when the monitor turns off.
+  Test support only.
+- `set_enabled`, the readers and the windows must be on one thread: the
+  recorder is that thread's.
+- `gpu` answers `None` until the renderer publishes.
+
 ## Tests
 
 - `cargo test -p gpui --features test-support --lib bisim`: caret stops,
@@ -1451,6 +1596,47 @@ have stopped it) are rounding slack.
   positions every 10 ms: the glide gives
   the same within 1e-6 px, and the same kind of plan at every notch. The
   reference model is a scratch simulation kept outside this repository.
+- Performance monitor: `cargo test -p gpui --features test-support --lib
+  bisim::tests::monitor`. First the gate everything an app builds on
+  `part()` rests on (`a_part_draws_as_its_element_alone_with_the_monitor_off`
+  and `_on`): five windows driven in step through nine frames (the first; the
+  host built again around a nested view drawn from last frame; the nested
+  view built again alone; a scroll; a key), with each shape Bisim's app
+  wraps (an entity view, cached or not; a scrolling `div` with an id; a
+  `list`; content under `deferred` and `anchored`, the part around the
+  `deferred` element and inside it; a focus handle with a key context and a
+  key listener), left to right and right to left, the monitor off and on.
+  The window with `part()` around the element as built, and the one with it
+  around the element erased first, draw in every frame what the window
+  without it draws: the scene and hitboxes, the layout node count, the
+  dispatch tree (parents, key contexts, focus, views, listeners), the
+  accessibility tree, the layout counters (views built and drawn from last
+  frame, nodes created and carried over, style and child writes,
+  measurements, lines shaped) and the key heard. Two wrappers that are not
+  transparent are each caught: a `div` around the element (by the layout
+  nodes) and a plain delegate around the element erased, boxed again (by
+  the dispatch tree). The window without parts is checked to draw what the
+  frames are for (the nested view drawn from last frame, then built again
+  alone, where the shape allows it; the key heard), and on, the parts were
+  timed, in the windows with parts only. Then: off by default, no window's
+  timing changed; on, each window times from its next frame, one opened
+  later too, and keeps its frames from the frame after; off, the recorder
+  goes at once and each window the monitor turned timing on in turns it off
+  at its next frame, a window that closes first not waited for; a window
+  timed by `Window::reset_layout_stats` before keeps its timing; resumed
+  before a window drew, the monitor still turns its timing off later; the
+  frames kept add up to `Window::layout_stats` over them, and `counters`
+  gives the same numbers; a window keeps its last 240 frames; a present is
+  timed and given to the frame before it, and one with no frame before it
+  counts on its own; a renderer's GPU numbers go to the window whose atlas
+  they name, replace the last and go with the window, and nothing is kept
+  off; a part's own time leaves out the parts in it and the layout solve in
+  it (an outer part spending 2 ms of its own around an erased inner part
+  holding a list whose rows' measurements take 1 ms each in the layout
+  solve: the two parts and the layout come to no more than the frame's
+  work, which fails if either is not taken out); a view built again alone
+  counts to a part inside it and not to one around it; a part inside a
+  `deferred` element counts its draw and one around it does not.
 - `cargo run --release --example bisim_run_size -p gpui`: messages as Bisim
   draws them, each before (every run at the text's size) and with inline
   code at 0.85 and the edited mark at 0.67, a wrapped one with every caret

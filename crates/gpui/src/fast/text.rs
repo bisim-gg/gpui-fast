@@ -747,11 +747,11 @@ pub(crate) struct LineShaping {
     /// platform.
     numbers: Mutex<crate::fast::number_shaping::NumberShaping>,
     /// Lines handed to the platform to be shaped. See [`LineShaping::stats`].
-    lines_shaped: AtomicU64,
+    pub(crate) lines_shaped: AtomicU64,
     /// Time spent in those calls, in nanoseconds.
-    shape_nanos: AtomicU64,
+    pub(crate) shape_nanos: AtomicU64,
     /// Whether to time shaping, which it does once the stats have been reset.
-    shape_timed: AtomicBool,
+    pub(crate) shape_timed: AtomicBool,
 }
 
 impl LineShaping {

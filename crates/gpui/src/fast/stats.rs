@@ -96,9 +96,9 @@ pub struct LayoutStats {
 /// driven from the window, not from the engine.
 #[derive(Default)]
 pub(crate) struct FramePhaseTimes {
-    build: Duration,
-    prepaint: Duration,
-    paint: Duration,
+    pub(crate) build: Duration,
+    pub(crate) prepaint: Duration,
+    pub(crate) paint: Duration,
     /// When the phase being timed began.
     phase_started_at: Option<scheduler::Instant>,
 }

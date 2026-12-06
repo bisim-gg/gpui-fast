@@ -1,0 +1,914 @@
+//! The performance monitor's core: what each window's frames cost, and what
+//! each part of an app costs in them, for an app's own monitor window to show.
+//!
+//! Off, nothing is kept and nothing is timed: each hook costs one or two
+//! relaxed loads of [`ON`] and [`PENDING_OFF`], and [`part`] one load per
+//! phase. [`set_enabled`] creates a recorder on the thread that calls it (the
+//! main thread, where every window draws) and drops it again; everything the
+//! monitor keeps lives in it:
+//! - for each window, its last [`FRAMES`] frames ([`frames`]), diffed from the
+//!   counters the window keeps anyway ([`counters`]) as each frame ends
+//!   (`frame_drawn`, a hook at the end of `Window::draw`), and the time each
+//!   present took (`present_timer`, a guard around the window's present);
+//! - for each window, the time each part of the app took ([`parts`]): its own
+//!   time, the time of the parts inside it and of the layout solve taken
+//!   out (see [`part`]);
+//! - for each window, the last numbers its renderer published about the GPU
+//!   ([`publish_gpu`], [`gpu`]).
+//!
+//! The layout solve and text shaping are timed only in a window whose
+//! timing switches are on (`LayoutRetention::timed`, `LineShaping::shape_timed`).
+//! A window being updated cannot be reached from another window's update,
+//! and windows opened later must follow, so the switches are set lazily: on,
+//! each window turns its own on as its frame ends, and notes that the monitor
+//! did. Off, [`PENDING_OFF`] has each window it turned on turn them off at
+//! its next frame, and nothing else: a window whose switches were on already
+//! (a test's `Window::reset_layout_stats` turns them on for good) keeps them.
+//! [`PENDING_OFF`] clears once every window noted has turned them off or has
+//! closed. Nothing tells the monitor a window closed, so a window's entries go
+//! at the next frame any window draws once it is gone.
+
+use crate::element::ElementObject;
+use crate::{
+    A11ySubtreeBuilder, AnyElement, App, ArenaBox, AvailableSpace, Bounds, Element, ElementId,
+    GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, Size, Window, WindowId,
+};
+use scheduler::Instant;
+use std::any::Any;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// Whether the monitor is on.
+static ON: AtomicBool = AtomicBool::new(false);
+
+/// Whether a window the monitor turned the timing switches on in has yet to
+/// turn them off.
+static PENDING_OFF: AtomicBool = AtomicBool::new(false);
+
+/// How many frames the monitor keeps for each window.
+pub const FRAMES: usize = 240;
+
+thread_local! {
+    /// What the monitor keeps while it is on.
+    static RECORDER: RefCell<Option<Box<Recorder>>> = const { RefCell::new(None) };
+    /// The windows the monitor turned the timing switches on in, and which.
+    /// Kept apart from the recorder, which goes as soon as the monitor is
+    /// off, while the switches go back at each window's next frame.
+    static SWITCHED: RefCell<Vec<Switched>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Turns the monitor on or off. Call it on the main thread: what the monitor
+/// keeps lives on the thread that turned it on, and windows draw on the main
+/// thread.
+///
+/// On, each window starts keeping its frames at its next frame, and times
+/// its layout and text shaping from the frame after. Off, everything kept is
+/// dropped at once, and each window the monitor turned timing on in turns it
+/// off at its next frame.
+pub fn set_enabled(on: bool) {
+    if on {
+        RECORDER.with_borrow_mut(|recorder| {
+            if recorder.is_none() {
+                *recorder = Some(Box::default());
+            }
+        });
+        PENDING_OFF.store(false, Ordering::Relaxed);
+        ON.store(true, Ordering::Relaxed);
+    } else {
+        ON.store(false, Ordering::Relaxed);
+        let recorder = RECORDER.with_borrow_mut(Option::take);
+        drop(recorder);
+        if SWITCHED.with_borrow(|switched| !switched.is_empty()) {
+            PENDING_OFF.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Whether the monitor is on.
+pub fn enabled() -> bool {
+    ON.load(Ordering::Relaxed)
+}
+
+/// The counters a window keeps whether the monitor is on or not, each
+/// counting since the window opened (or since a test reset them). The times
+/// of the layout solve, of measurements and of shaping count only while the
+/// window times them (`timed`), which the monitor turns on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counters {
+    /// Frames drawn.
+    pub frames: u64,
+    /// Time spent building the element tree: rendering views and requesting
+    /// their layout.
+    pub build: Duration,
+    /// Time spent in prepaint, the layout solve included.
+    pub prepaint: Duration,
+    /// Time spent in paint.
+    pub paint: Duration,
+    /// Time spent in the layout solve, measurements included.
+    pub layout: Duration,
+    /// Time spent in measurements (text, mostly), which `layout` includes.
+    pub measure: Duration,
+    /// Time spent shaping lines of text the caches did not have, wherever
+    /// that happened (in a measurement, or while painting).
+    pub shaping: Duration,
+    /// Views built, rather than drawn from last frame.
+    pub views_built: u64,
+    /// Views drawn again from what they drew last frame.
+    pub views_reused: u64,
+    /// Layout nodes created.
+    pub nodes_created: u64,
+    /// Layout nodes carried over from an earlier frame.
+    pub nodes_reused: u64,
+    /// Measurements taken.
+    pub measure_calls: u64,
+    /// Lines of text shaped.
+    pub lines_shaped: u64,
+    /// Layout nodes the window holds now.
+    pub layout_nodes: usize,
+    /// Whether the layout solve, measurements and shaping are timed.
+    pub timed: bool,
+}
+
+/// A window's counters. See [`Counters`].
+pub fn counters(window: &Window) -> Counters {
+    let phases = &window.fast_layout.phase_times;
+    let shaping = &window.text_system.line_layout_cache.shaping;
+    let mut counters = Counters {
+        build: phases.build,
+        prepaint: phases.prepaint,
+        paint: phases.paint,
+        shaping: Duration::from_nanos(shaping.shape_nanos.load(Ordering::Relaxed)),
+        lines_shaped: shaping.lines_shaped.load(Ordering::Relaxed),
+        timed: shaping.shape_timed.load(Ordering::Relaxed),
+        ..Counters::default()
+    };
+    if let Some(engine) = window.layout_engine.as_ref() {
+        let stats = &engine.retention.stats;
+        counters.frames = stats.frames;
+        counters.layout = stats.compute_layout_time;
+        counters.measure = stats.measure_time;
+        counters.views_built = stats.views_built;
+        counters.views_reused = stats.views_reused;
+        counters.nodes_created = stats.nodes_created;
+        counters.nodes_reused = stats.nodes_reused;
+        counters.measure_calls = stats.measure_calls;
+        counters.layout_nodes = engine.taffy.total_node_count();
+        counters.timed &= engine.retention.timed;
+    } else {
+        counters.timed = false;
+    }
+    counters
+}
+
+/// The time a window has spent in the layout solve, measurements included,
+/// while it timed it. See [`Counters::layout`].
+pub fn layout_clock(window: &Window) -> Duration {
+    window
+        .layout_engine
+        .as_ref()
+        .map_or(Duration::ZERO, |engine| {
+            engine.retention.stats.compute_layout_time
+        })
+}
+
+/// One frame of a window, as the monitor kept it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Frame {
+    /// When the frame ended.
+    pub drawn_at: Instant,
+    /// Building the element tree. See [`Counters::build`].
+    pub build: Duration,
+    /// Prepaint, the layout solve included.
+    pub prepaint: Duration,
+    /// Paint.
+    pub paint: Duration,
+    /// The layout solve, measurements included, inside `prepaint`.
+    pub layout: Duration,
+    /// Shaping text, inside the phase that shaped it.
+    pub shaping: Duration,
+    /// The present that followed the frame, if one did yet: encoding the
+    /// scene and handing it to the GPU, on the CPU.
+    pub present: Option<Duration>,
+    /// Views built.
+    pub views_built: u64,
+    /// Views drawn again from last frame.
+    pub views_reused: u64,
+    /// Layout nodes created.
+    pub nodes_created: u64,
+    /// Layout nodes carried over.
+    pub nodes_reused: u64,
+    /// Measurements taken.
+    pub measure_calls: u64,
+    /// Lines of text shaped.
+    pub lines_shaped: u64,
+}
+
+impl Frame {
+    /// The frame's work on the main thread: build, prepaint and paint.
+    pub fn work(&self) -> Duration {
+        self.build + self.prepaint + self.paint
+    }
+
+    fn between(before: &Counters, after: &Counters, drawn_at: Instant) -> Self {
+        Frame {
+            drawn_at,
+            build: since(after.build, before.build),
+            prepaint: since(after.prepaint, before.prepaint),
+            paint: since(after.paint, before.paint),
+            layout: since(after.layout, before.layout),
+            shaping: since(after.shaping, before.shaping),
+            present: None,
+            views_built: since(after.views_built, before.views_built),
+            views_reused: since(after.views_reused, before.views_reused),
+            nodes_created: since(after.nodes_created, before.nodes_created),
+            nodes_reused: since(after.nodes_reused, before.nodes_reused),
+            measure_calls: since(after.measure_calls, before.measure_calls),
+            lines_shaped: since(after.lines_shaped, before.lines_shaped),
+        }
+    }
+}
+
+/// How much a counter grew; a counter smaller than before was reset (a
+/// test's `Window::reset_layout_stats`) and grew from zero.
+fn since<T: PartialOrd + std::ops::Sub<Output = T> + Copy>(after: T, before: T) -> T {
+    if after >= before {
+        after - before
+    } else {
+        after
+    }
+}
+
+/// The last frames of a window, oldest first, at most [`FRAMES`]. Empty
+/// while the monitor is off; a window's first frame after the monitor turned
+/// on only starts the count.
+pub fn frames(window: WindowId) -> Vec<Frame> {
+    RECORDER.with_borrow(|recorder| {
+        recorder
+            .as_ref()
+            .and_then(|recorder| recorder.find(window))
+            .map_or_else(Vec::new, |record| record.frames.iter().copied().collect())
+    })
+}
+
+/// A window's presents since the monitor turned on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Presents {
+    /// Presents, with a frame drawn before them or not (an animation).
+    pub count: u64,
+    /// Their time on the CPU, summed.
+    pub time: Duration,
+}
+
+/// A window's presents since the monitor turned on.
+pub fn presents(window: WindowId) -> Presents {
+    RECORDER.with_borrow(|recorder| {
+        recorder
+            .as_ref()
+            .and_then(|recorder| recorder.find(window))
+            .map_or_else(Presents::default, |record| record.presents)
+    })
+}
+
+/// The time a part of the app has taken in a window since the monitor turned
+/// on. See [`part`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PartTime {
+    /// The part's name, as given to [`part`].
+    pub key: &'static str,
+    /// Its own time, summed.
+    pub time: Duration,
+}
+
+/// The time each part has taken in a window since the monitor turned on, in
+/// the order the parts were first timed. See [`part`].
+pub fn parts(window: WindowId) -> Vec<PartTime> {
+    RECORDER.with_borrow(|recorder| {
+        recorder
+            .as_ref()
+            .and_then(|recorder| recorder.find(window))
+            .map_or_else(Vec::new, |record| record.parts.clone())
+    })
+}
+
+/// The GPU time of a window's frames, by kind of batch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuPasses {
+    /// Quads, shadows, paths and the opaque pre-pass.
+    pub shapes: Duration,
+    /// Monochrome and subpixel glyphs, and underlines.
+    pub text: Duration,
+    /// Other polychrome sprites: pictures, colour emoji.
+    pub pictures: Duration,
+    /// Rasterizing scroll layers' tiles and compositing them.
+    pub scroll_layers: Duration,
+    /// Glass: capture, blur and composite.
+    pub glass: Duration,
+    /// What no batch took: before the first and after the last.
+    pub other: Duration,
+}
+
+/// The GPU memory a window's renderer holds, in bytes, by owner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuMemory {
+    /// The monochrome and subpixel atlas textures.
+    pub text: u64,
+    /// The polychrome atlas textures.
+    pub pictures: u64,
+    /// Scroll layers' tiles and their pool.
+    pub scroll_layers: u64,
+    /// Glass textures.
+    pub glass: u64,
+    /// The swap chain's buffers and the depth buffer.
+    pub surfaces: u64,
+}
+
+/// What a window's renderer last published about the GPU. The renderer
+/// publishes totals since the monitor turned on, for the app to diff.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuSample {
+    /// Frames timed on the GPU.
+    pub frames: u64,
+    /// Frames whose times could not be read, and were dropped.
+    pub dropped: u64,
+    /// The GPU time of the frames timed, summed.
+    pub time: Duration,
+    /// The same, by kind of batch.
+    pub passes: GpuPasses,
+    /// The memory the renderer holds now.
+    pub memory: GpuMemory,
+    /// The adapter's locally unique id.
+    pub adapter_luid: u64,
+    /// Whether the adapter draws in software.
+    pub software: bool,
+}
+
+/// What `atlas`, a window's sprite atlas, is known by to [`publish_gpu`]: its
+/// address.
+#[doc(hidden)]
+pub fn atlas_key<T: ?Sized>(atlas: &Arc<T>) -> usize {
+    Arc::as_ptr(atlas) as *const () as usize
+}
+
+/// Keeps `sample` for the window whose sprite atlas is known by `atlas_key`
+/// (see [`atlas_key`]), in place of the last one. For renderers: call it on
+/// the main thread while the monitor is on; off, it does nothing.
+#[doc(hidden)]
+pub fn publish_gpu(atlas_key: usize, sample: GpuSample) {
+    if !ON.load(Ordering::Relaxed) {
+        return;
+    }
+    RECORDER.with_borrow_mut(|recorder| {
+        let Some(recorder) = recorder.as_mut() else {
+            return;
+        };
+        match recorder.gpu.iter_mut().find(|(key, _)| *key == atlas_key) {
+            Some((_, kept)) => *kept = sample,
+            None => recorder.gpu.push((atlas_key, sample)),
+        }
+    });
+}
+
+/// What a window's renderer last published about the GPU, if it has since
+/// the monitor turned on.
+pub fn gpu(window: &Window) -> Option<GpuSample> {
+    let key = atlas_key(&window.sprite_atlas);
+    RECORDER.with_borrow(|recorder| {
+        let recorder = recorder.as_ref()?;
+        recorder
+            .gpu
+            .iter()
+            .find(|(kept, _)| *kept == key)
+            .map(|(_, sample)| *sample)
+    })
+}
+
+/// Everything the monitor keeps while it is on.
+#[derive(Default)]
+struct Recorder {
+    windows: Vec<WindowRecord>,
+    /// What each window's renderer published, by the key of its atlas.
+    gpu: Vec<(usize, GpuSample)>,
+    /// The parts being timed, innermost last. See [`part`].
+    open: Vec<Open>,
+}
+
+impl Recorder {
+    fn find(&self, window: WindowId) -> Option<&WindowRecord> {
+        self.windows.iter().find(|record| record.window == window)
+    }
+
+    fn window(&mut self, window: WindowId) -> &mut WindowRecord {
+        let ix = match self
+            .windows
+            .iter()
+            .position(|record| record.window == window)
+        {
+            Some(ix) => ix,
+            None => {
+                self.windows.push(WindowRecord::new(window));
+                self.windows.len() - 1
+            }
+        };
+        &mut self.windows[ix]
+    }
+
+    /// Drops what it keeps of windows that are gone.
+    fn forget_closed(&mut self, window: &Window, cx: &App) {
+        self.windows
+            .retain(|record| cx.windows.contains_key(record.window));
+        if self.gpu.len() > cx.windows.len() {
+            let current = atlas_key(&window.sprite_atlas);
+            self.gpu.retain(|(key, _)| {
+                *key == current
+                    || cx
+                        .windows
+                        .values()
+                        .flatten()
+                        .any(|other| atlas_key(&other.sprite_atlas) == *key)
+            });
+        }
+    }
+}
+
+struct WindowRecord {
+    window: WindowId,
+    /// The window's counters as its last frame ended.
+    last: Option<Counters>,
+    frames: VecDeque<Frame>,
+    /// Whether the last frame kept has had its present.
+    awaiting_present: bool,
+    presents: Presents,
+    parts: Vec<PartTime>,
+}
+
+impl WindowRecord {
+    fn new(window: WindowId) -> Self {
+        WindowRecord {
+            window,
+            last: None,
+            frames: VecDeque::new(),
+            awaiting_present: false,
+            presents: Presents::default(),
+            parts: Vec::new(),
+        }
+    }
+
+    fn add_part(&mut self, key: &'static str, time: Duration) {
+        match self.parts.iter_mut().find(|part| part.key == key) {
+            Some(part) => part.time += time,
+            None => self.parts.push(PartTime { key, time }),
+        }
+    }
+}
+
+/// A window the monitor turned the timing switches on in.
+struct Switched {
+    window: WindowId,
+    layout: bool,
+    shaping: bool,
+}
+
+/// The end of a window's frame: the hook at the end of `Window::draw`. Off,
+/// two relaxed loads.
+#[inline]
+pub(crate) fn frame_drawn(window: &mut Window, cx: &mut App) {
+    if ON.load(Ordering::Relaxed) {
+        keep_frame(window, cx);
+    } else if PENDING_OFF.load(Ordering::Relaxed) {
+        switch_off(window, cx);
+    }
+}
+
+fn keep_frame(window: &mut Window, cx: &App) {
+    let id = window.handle.window_id();
+    let now = counters(window);
+    let kept = RECORDER.with_borrow_mut(|recorder| {
+        let Some(recorder) = recorder.as_mut() else {
+            return false;
+        };
+        recorder.forget_closed(window, cx);
+        let record = recorder.window(id);
+        if let Some(last) = record.last.replace(now) {
+            if record.frames.capacity() == 0 {
+                record.frames.reserve_exact(FRAMES);
+            }
+            if record.frames.len() == FRAMES {
+                record.frames.pop_front();
+            }
+            record
+                .frames
+                .push_back(Frame::between(&last, &now, Instant::now()));
+            record.awaiting_present = true;
+        }
+        true
+    });
+    if kept {
+        switch_on(window, cx);
+    }
+}
+
+/// Turns on the timing switches the window has off, noting that the monitor
+/// did.
+fn switch_on(window: &mut Window, cx: &App) {
+    let layout = match window.layout_engine.as_mut() {
+        Some(engine) if !engine.retention.timed => {
+            engine.retention.timed = true;
+            true
+        }
+        _ => false,
+    };
+    let shape_timed = &window.text_system.line_layout_cache.shaping.shape_timed;
+    let shaping = !shape_timed.swap(true, Ordering::Relaxed);
+    if !layout && !shaping {
+        return;
+    }
+    let id = window.handle.window_id();
+    SWITCHED.with_borrow_mut(|switched| {
+        switched.retain(|noted| cx.windows.contains_key(noted.window));
+        match switched.iter_mut().find(|noted| noted.window == id) {
+            Some(noted) => {
+                noted.layout |= layout;
+                noted.shaping |= shaping;
+            }
+            None => switched.push(Switched {
+                window: id,
+                layout,
+                shaping,
+            }),
+        }
+    });
+}
+
+/// Turns off the timing switches the monitor turned on in the window, once
+/// it is off.
+fn switch_off(window: &mut Window, cx: &App) {
+    let id = window.handle.window_id();
+    SWITCHED.with_borrow_mut(|switched| {
+        // Another thread's monitor went off: nothing here is ours.
+        if switched.is_empty() {
+            return;
+        }
+        if let Some(ix) = switched.iter().position(|noted| noted.window == id) {
+            let noted = switched.swap_remove(ix);
+            if noted.layout
+                && let Some(engine) = window.layout_engine.as_mut()
+            {
+                engine.retention.timed = false;
+            }
+            if noted.shaping {
+                window
+                    .text_system
+                    .line_layout_cache
+                    .shaping
+                    .shape_timed
+                    .store(false, Ordering::Relaxed);
+            }
+        }
+        switched.retain(|noted| cx.windows.contains_key(noted.window));
+        if switched.is_empty() {
+            *switched = Vec::new();
+            PENDING_OFF.store(false, Ordering::Relaxed);
+        }
+    });
+}
+
+/// Times a window's present while the monitor is on: the guard held around
+/// it. Off, one relaxed load.
+#[inline]
+pub(crate) fn present_timer(window: WindowId) -> PresentTimer {
+    PresentTimer(ON.load(Ordering::Relaxed).then(|| (window, Instant::now())))
+}
+
+/// See [`present_timer`].
+#[must_use]
+pub(crate) struct PresentTimer(Option<(WindowId, Instant)>);
+
+impl Drop for PresentTimer {
+    fn drop(&mut self) {
+        let Some((window, started_at)) = self.0.take() else {
+            return;
+        };
+        let time = started_at.elapsed();
+        RECORDER.with_borrow_mut(|recorder| {
+            let Some(recorder) = recorder.as_mut() else {
+                return;
+            };
+            let record = recorder.window(window);
+            record.presents.count += 1;
+            record.presents.time += time;
+            if std::mem::take(&mut record.awaiting_present)
+                && let Some(frame) = record.frames.back_mut()
+            {
+                frame.present = Some(time);
+            }
+        });
+    }
+}
+
+/// A part being timed. See [`part`].
+struct Open {
+    started_at: Instant,
+    /// The time of the parts inside it, their layout solves left out.
+    nested: Duration,
+    /// The window's layout clock when it began, if it began in a window.
+    layout_at: Option<Duration>,
+}
+
+/// Begins timing a part, if the monitor is on, returning where it stands
+/// among the parts being timed.
+fn open(layout_at: Option<Duration>) -> Option<usize> {
+    RECORDER.with_borrow_mut(|recorder| {
+        let recorder = recorder.as_mut()?;
+        recorder.open.push(Open {
+            started_at: Instant::now(),
+            nested: Duration::ZERO,
+            layout_at,
+        });
+        Some(recorder.open.len() - 1)
+    })
+}
+
+/// Ends timing the part `open` began, returning its own time: its time less
+/// the parts inside it and the layout solves it saw.
+fn close(depth: usize, layout_now: Option<Duration>) -> Option<Duration> {
+    let ended_at = Instant::now();
+    RECORDER.with_borrow_mut(|recorder| {
+        let recorder = recorder.as_mut()?;
+        // A part inside it that never ended (a panic) is dropped with it;
+        // a recorder made since does not know it.
+        if recorder.open.len() <= depth {
+            return None;
+        }
+        recorder.open.truncate(depth + 1);
+        let open = recorder.open.pop()?;
+        let time = ended_at.saturating_duration_since(open.started_at);
+        let layout = match (open.layout_at, layout_now) {
+            (Some(before), Some(after)) => after.saturating_sub(before),
+            _ => Duration::ZERO,
+        };
+        // The part around it takes out this part's time and leaves in the
+        // layout solves, which it takes out itself from its own clock.
+        let without_layout = time.saturating_sub(layout);
+        if let Some(around) = recorder.open.last_mut() {
+            around.nested += without_layout;
+        }
+        Some(without_layout.saturating_sub(open.nested))
+    })
+}
+
+/// Runs `f`, the phase of a part named `key` in `window`, timing it while
+/// the monitor is on and counting its time, with the time its element took to
+/// build (`built`), to the part.
+#[inline]
+fn timed_phase<R>(
+    key: &'static str,
+    built: &mut Duration,
+    window: &mut Window,
+    f: impl FnOnce(&mut Window) -> R,
+) -> R {
+    if !ON.load(Ordering::Relaxed) {
+        return f(window);
+    }
+    let Some(depth) = open(Some(layout_clock(window))) else {
+        return f(window);
+    };
+    let result = f(window);
+    if let Some(time) = close(depth, Some(layout_clock(window))) {
+        let time = time + std::mem::take(built);
+        let id = window.handle.window_id();
+        RECORDER.with_borrow_mut(|recorder| {
+            if let Some(recorder) = recorder.as_mut() {
+                recorder.window(id).add_part(key, time);
+            }
+        });
+    }
+    result
+}
+
+/// `build`'s element, as a part of the app named `key`, which the monitor
+/// times while it is on: building it here, and its layout request, prepaint
+/// and paint wherever they run. Its own time is counted to `key` in the
+/// window it is drawn in ([`parts`]): the parts inside it and the layout solve
+/// are taken out, and counted to themselves and to the layout.
+///
+/// The element is drawn exactly as it would be alone, the monitor on or off:
+/// the same layout nodes and keys, element ids, dispatch nodes, accessibility
+/// nodes and scene, and the same views drawn from last frame. An element
+/// already erased (an [`AnyElement`]) is timed inside its own draw rather
+/// than drawn again in another.
+///
+/// What it does not see: a view inside it built again on its own (a view
+/// notified alone is drawn again without the view around it), which counts
+/// to no part; and the prepaint and paint of a `deferred` element's child,
+/// which the window draws after everything else. Put a part inside the
+/// `deferred` element rather than around it.
+pub fn part<E: IntoElement>(key: &'static str, build: impl FnOnce() -> E) -> Part<E::Element> {
+    let mut built = Duration::ZERO;
+    let inner = if ON.load(Ordering::Relaxed) {
+        match open(None) {
+            Some(depth) => {
+                let inner = build().into_element();
+                built = close(depth, None).unwrap_or_default();
+                inner
+            }
+            None => build().into_element(),
+        }
+    } else {
+        build().into_element()
+    };
+    Part { key, built, inner }
+}
+
+/// An element timed as a part of the app. See [`part`].
+pub struct Part<E> {
+    key: &'static str,
+    /// The time the element took to build, not yet counted to a window.
+    built: Duration,
+    inner: E,
+}
+
+impl<E: Element> Element for Part<E> {
+    type RequestLayoutState = E::RequestLayoutState;
+    type PrepaintState = E::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        self.inner.id()
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.inner.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let inner = &mut self.inner;
+        timed_phase(self.key, &mut self.built, window, |window| {
+            inner.request_layout(id, inspector, window, cx)
+        })
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let inner = &mut self.inner;
+        timed_phase(self.key, &mut self.built, window, |window| {
+            inner.prepaint(id, inspector, bounds, layout, window, cx)
+        })
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let inner = &mut self.inner;
+        timed_phase(self.key, &mut self.built, window, |window| {
+            inner.paint(id, inspector, bounds, layout, prepaint, window, cx)
+        })
+    }
+
+    fn a11y_role(&self) -> Option<accesskit::Role> {
+        self.inner.a11y_role()
+    }
+
+    fn write_a11y_info(&self, node: &mut accesskit::Node) {
+        self.inner.write_a11y_info(node);
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut A11ySubtreeBuilder,
+    ) {
+        self.inner.a11y_synthetic_children(prepaint, builder);
+    }
+
+    /// An erased element is drawn by a draw of its own already; boxed as any
+    /// other element, it would be drawn inside a second one, with a layout
+    /// key and a dispatch node of its own. So it is timed inside its own
+    /// draw instead ([`Timed`]).
+    fn into_any(self) -> AnyElement {
+        let Part { key, built, inner } = self;
+        let mut inner = Some(inner);
+        if let Some(any) = (&mut inner as &mut dyn Any).downcast_mut::<Option<AnyElement>>() {
+            let any = any.take().expect("taken once");
+            return timed(key, built, any);
+        }
+        let part = Part {
+            key,
+            built,
+            inner: inner.expect("not taken"),
+        };
+        // What `Element::into_any` does by default.
+        let element = crate::window::with_element_arena(|arena| {
+            arena.alloc(|| crate::element::Drawable::new(part))
+        })
+        .map(|element| element as &mut dyn ElementObject);
+        AnyElement(element)
+    }
+}
+
+/// An erased element timed as a part, inside its own draw. See [`part`].
+struct Timed {
+    key: &'static str,
+    built: Duration,
+    inner: ArenaBox<dyn ElementObject>,
+}
+
+fn timed(key: &'static str, built: Duration, any: AnyElement) -> AnyElement {
+    let inner = any.0;
+    let element =
+        crate::window::with_element_arena(|arena| arena.alloc(|| Timed { key, built, inner }))
+            .map(|element| element as &mut dyn ElementObject);
+    AnyElement(element)
+}
+
+impl ElementObject for Timed {
+    fn inner_element(&mut self) -> &mut dyn Any {
+        self.inner.inner_element()
+    }
+
+    fn fast_element_id(&self) -> Option<ElementId> {
+        self.inner.fast_element_id()
+    }
+
+    fn request_layout(&mut self, window: &mut Window, cx: &mut App) -> LayoutId {
+        let inner = &mut self.inner;
+        timed_phase(self.key, &mut self.built, window, |window| {
+            inner.request_layout(window, cx)
+        })
+    }
+
+    fn prepaint(&mut self, window: &mut Window, cx: &mut App) {
+        let inner = &mut self.inner;
+        timed_phase(self.key, &mut self.built, window, |window| {
+            inner.prepaint(window, cx)
+        });
+    }
+
+    fn paint(&mut self, window: &mut Window, cx: &mut App) {
+        let inner = &mut self.inner;
+        timed_phase(self.key, &mut self.built, window, |window| {
+            inner.paint(window, cx)
+        });
+    }
+
+    fn layout_as_root(
+        &mut self,
+        available_space: Size<AvailableSpace>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Size<Pixels> {
+        let inner = &mut self.inner;
+        timed_phase(self.key, &mut self.built, window, |window| {
+            inner.layout_as_root(available_space, window, cx)
+        })
+    }
+}
+
+/// Whether the monitor keeps anything on this thread.
+#[cfg(test)]
+pub(crate) fn recording() -> bool {
+    RECORDER.with_borrow(Option::is_some)
+}
+
+/// How many windows' GPU samples the monitor keeps.
+#[cfg(test)]
+pub(crate) fn gpu_samples_kept() -> usize {
+    RECORDER.with_borrow(|recorder| recorder.as_ref().map_or(0, |recorder| recorder.gpu.len()))
+}
+
+/// Whether a window the monitor turned timing on in has yet to turn it off.
+#[cfg(test)]
+pub(crate) fn pending_off() -> bool {
+    PENDING_OFF.load(Ordering::Relaxed)
+}
+
+/// Turns the monitor off and forgets everything, the windows it turned
+/// timing on in included.
+#[cfg(test)]
+pub(crate) fn forget_for_tests() {
+    ON.store(false, Ordering::Relaxed);
+    PENDING_OFF.store(false, Ordering::Relaxed);
+    RECORDER.with_borrow_mut(|recorder| *recorder = None);
+    SWITCHED.with_borrow_mut(|switched| *switched = Vec::new());
+}

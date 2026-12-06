@@ -4020,6 +4020,7 @@ impl Window {
             self.refresh();
         }
         self.needs_present.set(true);
+        crate::bisim::monitor::frame_drawn(self, cx);
 
         #[cfg(feature = "profiler")]
         {
@@ -4063,6 +4064,7 @@ impl Window {
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]
         let present_start = Instant::now();
+        let _bisim = crate::bisim::monitor::present_timer(self.handle.window_id());
         crate::fast::composition::present(self);
         #[cfg(feature = "profiler")]
         self.window_profiler.record_present(

@@ -1,0 +1,1493 @@
+//! Tests of the performance monitor's core (`bisim::monitor`).
+//!
+//! First the gate everything else rests on: an element wrapped by `part()`
+//! is drawn exactly as the element alone, the monitor on or off. The app
+//! cannot test its own wraps, so the gate covers the shapes it wraps (an
+//! entity view, cached or not and built again on its own, a scrolling `div`
+//! with an id, a `list`, content under `deferred` and `anchored`, a focus
+//! handle with a key context), in both directions, and it is shown to fail
+//! on two wrappers that are not transparent.
+
+use crate::bisim::monitor::{self, part};
+use crate::{
+    A11ySubtreeBuilder, AnyElement, App, AppContext as _, Bounds, Context, DevicePixels, Element,
+    ElementId, Entity, FocusHandle, Font, FontId, FontMetrics, FontRun, GlobalElementId, GlyphId,
+    Hsla, InspectorElementId, InteractiveElement as _, IntoElement, LayoutDirection, LayoutId,
+    LayoutStats, LineLayout, ListAlignment, ListOffset, ListState, NoopTextSystem,
+    ParentElement as _, Pixels, PlatformTextSystem, Render, RenderGlyphParams, Result,
+    ScrollHandle, Size, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
+    TestAppContext, TextRenderingMode, Window, WindowHandle, anchored, deferred, div, hsla, list,
+    point, px, size,
+};
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+/// The monitor is on or off for the whole process while its state is kept
+/// per thread, and tests run on threads side by side: the tests that turn
+/// it on hold this, and leave it off.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+struct Serial(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+fn serial() -> Serial {
+    let guard = SERIAL
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    monitor::forget_for_tests();
+    Serial(guard)
+}
+
+impl Drop for Serial {
+    fn drop(&mut self) {
+        monitor::forget_for_tests();
+    }
+}
+
+/// The no-op text system, except that every glyph rasterizes to a small box,
+/// so text paints a sprite per glyph and where each glyph went is compared.
+struct GlyphBoxTextSystem(NoopTextSystem);
+
+impl PlatformTextSystem for GlyphBoxTextSystem {
+    fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        self.0.add_fonts(fonts)
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        self.0.all_font_names()
+    }
+
+    fn font_id(&self, descriptor: &Font) -> Result<FontId> {
+        self.0.font_id(descriptor)
+    }
+
+    fn font_metrics(&self, font_id: FontId) -> FontMetrics {
+        self.0.font_metrics(font_id)
+    }
+
+    fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Bounds<f32>> {
+        self.0.typographic_bounds(font_id, glyph_id)
+    }
+
+    fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
+        self.0.advance(font_id, glyph_id)
+    }
+
+    fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
+        self.0.glyph_for_char(font_id, ch)
+    }
+
+    fn glyph_raster_bounds(&self, _params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        Ok(Bounds {
+            origin: point(DevicePixels(0), DevicePixels(-8)),
+            size: size(DevicePixels(5), DevicePixels(9)),
+        })
+    }
+
+    fn rasterize_glyph(
+        &self,
+        _params: &RenderGlyphParams,
+        raster_bounds: Bounds<DevicePixels>,
+    ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+        let area = raster_bounds.size.width.0 * raster_bounds.size.height.0;
+        Ok((raster_bounds.size, vec![u8::MAX; area as usize]))
+    }
+
+    fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        self.0.layout_line(text, font_size, runs)
+    }
+
+    fn recommended_rendering_mode(&self, font_id: FontId, font_size: Pixels) -> TextRenderingMode {
+        self.0.recommended_rendering_mode(font_id, font_size)
+    }
+}
+
+fn test_context() -> TestAppContext {
+    TestAppContext::with_text_system(Arc::new(GlyphBoxTextSystem(NoopTextSystem)))
+}
+
+const PALETTE: [Hsla; 4] = [
+    hsla(0.0, 0.0, 0.1, 1.0),
+    hsla(0.6, 0.7, 0.5, 1.0),
+    hsla(0.3, 0.6, 0.4, 1.0),
+    hsla(0.0, 0.8, 0.6, 1.0),
+];
+
+/// A delegate that forwards every method of `Element` and nothing more, as
+/// one written without knowing that an erased element boxed again gets a
+/// draw of its own (a layout key, a dispatch node). Not transparent around
+/// an `AnyElement`, on purpose.
+struct Plain<E>(E);
+
+impl<E: Element> Element for Plain<E> {
+    type RequestLayoutState = E::RequestLayoutState;
+    type PrepaintState = E::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        self.0.id()
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.0.source_location()
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.0.request_layout(id, inspector, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.0.prepaint(id, inspector, bounds, layout, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0
+            .paint(id, inspector, bounds, layout, prepaint, window, cx)
+    }
+
+    fn a11y_role(&self) -> Option<accesskit::Role> {
+        self.0.a11y_role()
+    }
+
+    fn write_a11y_info(&self, node: &mut accesskit::Node) {
+        self.0.write_a11y_info(node);
+    }
+
+    fn a11y_synthetic_children(
+        &mut self,
+        prepaint: &mut Self::PrepaintState,
+        builder: &mut A11ySubtreeBuilder,
+    ) {
+        self.0.a11y_synthetic_children(prepaint, builder);
+    }
+}
+
+/// How the element at the shape's place is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wrap {
+    Bare,
+    /// `part()` around the element as it was built.
+    Part,
+    /// `part()` around the element erased first, as `.children(menu)` hands
+    /// over an `Option<AnyElement>`.
+    PartAny,
+    /// Not transparent, on purpose: a `div` around the element.
+    ExtraDiv,
+    /// Not transparent, on purpose: [`Plain`] around the element erased.
+    Reboxed,
+}
+
+fn wrap<E: IntoElement>(how: Wrap, key: &'static str, element: E) -> AnyElement {
+    match how {
+        Wrap::Bare => element.into_any_element(),
+        Wrap::Part => part(key, || element).into_any_element(),
+        Wrap::PartAny => part(key, || element.into_any_element()).into_any_element(),
+        Wrap::ExtraDiv => div().child(element).into_any_element(),
+        Wrap::Reboxed => Plain(element.into_any_element()).into_any_element(),
+    }
+}
+
+/// What the app wraps, and where the nested view sits in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    /// An entity view: the members list, a channel's messages.
+    View,
+    /// An entity view drawn as a cached view.
+    CachedView,
+    /// A scrolling `div` with an id: the channel list.
+    Scroll,
+    /// A `list`: the messages.
+    List,
+    /// `part(deferred(anchored(..)))`: a popover mounted in place.
+    DeferredAround,
+    /// `deferred(anchored(part(..)))`: the Settings overlay, a picker, the
+    /// profile card.
+    DeferredInside,
+    /// A focus handle with a key context and a key listener: the message box.
+    Focus,
+}
+
+const SHAPES: [Shape; 7] = [
+    Shape::View,
+    Shape::CachedView,
+    Shape::Scroll,
+    Shape::List,
+    Shape::DeferredAround,
+    Shape::DeferredInside,
+    Shape::Focus,
+];
+
+/// A view nested in the shape, notified on its own to be built again alone.
+/// Its content is a part too when the shape is.
+struct Panel {
+    wrap: Wrap,
+    count: usize,
+}
+
+impl Render for Panel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let body = div()
+            .flex()
+            .flex_col()
+            .w(px(120.))
+            .bg(PALETTE[self.count % PALETTE.len()])
+            .child(format!("panel {}", self.count))
+            .child(
+                div()
+                    .h(px(6.))
+                    .bg(PALETTE[(self.count + 1) % PALETTE.len()]),
+            );
+        match self.wrap {
+            Wrap::Part | Wrap::PartAny => wrap(self.wrap, "panel", body),
+            _ => body.into_any_element(),
+        }
+    }
+}
+
+struct Host {
+    shape: Shape,
+    wrap: Wrap,
+    tick: usize,
+    panel: Entity<Panel>,
+    list: ListState,
+    scroll: ScrollHandle,
+    focus: FocusHandle,
+    keys: Rc<Cell<usize>>,
+}
+
+impl Host {
+    fn new(shape: Shape, wrap: Wrap, cx: &mut Context<Self>) -> Self {
+        Host {
+            shape,
+            wrap,
+            tick: 0,
+            panel: cx.new(|_| Panel { wrap, count: 0 }),
+            list: ListState::new(12, ListAlignment::Top, px(0.)),
+            scroll: ScrollHandle::new(),
+            focus: cx.focus_handle(),
+            keys: Rc::default(),
+        }
+    }
+
+    fn content(&self, cx: &mut Context<Self>) -> AnyElement {
+        let how = self.wrap;
+        let panel = self.panel.clone();
+        match self.shape {
+            Shape::View => wrap(how, "view", panel),
+            Shape::CachedView => wrap(
+                how,
+                "view",
+                panel.cached(StyleRefinement::default().w(px(140.)).h(px(60.))),
+            ),
+            Shape::Scroll => wrap(
+                how,
+                "scroll",
+                div()
+                    .id("scroll")
+                    .role(accesskit::Role::List)
+                    .aria_label("rows")
+                    .h(px(90.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(panel)
+                    .children((0..12).map(|ix| {
+                        div()
+                            .h(px(16.))
+                            .bg(PALETTE[ix % PALETTE.len()])
+                            .child(format!("row {ix}"))
+                    })),
+            ),
+            Shape::List => {
+                let rows = list(self.list.clone(), move |ix, _, _| {
+                    if ix == 1 {
+                        div().child(panel.clone()).into_any_element()
+                    } else {
+                        div()
+                            .h(px(14. + ix as f32))
+                            .bg(PALETTE[ix % PALETTE.len()])
+                            .child(format!("message {ix}"))
+                            .into_any_element()
+                    }
+                })
+                .h(px(90.));
+                wrap(how, "list", rows)
+            }
+            Shape::DeferredAround => div()
+                .relative()
+                .size(px(60.))
+                .child(wrap(
+                    how,
+                    "popover",
+                    deferred(anchored().child(div().bg(PALETTE[2]).child(panel))),
+                ))
+                .into_any_element(),
+            Shape::DeferredInside => div()
+                .relative()
+                .size(px(60.))
+                .child(deferred(anchored().child(wrap(
+                    how,
+                    "popover",
+                    div().bg(PALETTE[2]).child(panel),
+                ))))
+                .into_any_element(),
+            Shape::Focus => {
+                let keys = self.keys.clone();
+                wrap(
+                    how,
+                    "composer",
+                    div()
+                        .id("composer")
+                        .role(accesskit::Role::TextInput)
+                        .aria_label("message")
+                        .track_focus(&self.focus)
+                        .key_context("Composer")
+                        .on_key_down(cx.listener(move |_, _, _, cx| {
+                            keys.set(keys.get() + 1);
+                            cx.notify();
+                        }))
+                        .child(panel),
+                )
+            }
+        }
+    }
+}
+
+impl Render for Host {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(20.))
+                    .bg(PALETTE[self.tick % PALETTE.len()])
+                    .child(format!("header {}", self.tick)),
+            )
+            .child(div().flex_1().child(self.content(cx)))
+            .child(div().h(px(10.)).bg(PALETTE[3]))
+    }
+}
+
+/// What a window drew in a frame, as two windows can be compared by.
+#[derive(Debug, PartialEq)]
+struct Drawn {
+    scene: Vec<String>,
+    layout_nodes: usize,
+    dispatch: Vec<String>,
+    a11y: Vec<String>,
+    stats: LayoutStats,
+    keys: usize,
+}
+
+/// The accessibility tree a window last sent, node by node from the root,
+/// each named by its path rather than its id.
+fn a11y(window: &Window) -> Vec<String> {
+    let Some(tree) = crate::fast::a11y::last_tree(window) else {
+        return vec!["no tree".into()];
+    };
+    let nodes: collections::FxHashMap<accesskit::NodeId, &accesskit::Node> =
+        tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
+    let mut lines = Vec::new();
+    let mut stack = vec![(crate::window::a11y::ROOT_NODE_ID, String::from("r"))];
+    while let Some((id, path)) = stack.pop() {
+        let Some(node) = nodes.get(&id) else {
+            lines.push(format!("{path} not sent"));
+            continue;
+        };
+        if id == tree.focus {
+            lines.push(format!("focus {path}"));
+        }
+        for (ix, child) in node.children().iter().enumerate().rev() {
+            stack.push((*child, format!("{path}.{ix}")));
+        }
+        let mut bare = (*node).clone();
+        bare.clear_children();
+        lines.push(format!("{path} {bare:?}"));
+    }
+    lines
+}
+
+fn drawn(window: &mut Window, keys: usize) -> Drawn {
+    let dispatch = window
+        .rendered_frame
+        .dispatch_tree
+        .nodes
+        .iter()
+        .map(|node| {
+            format!(
+                "{:?} {:?} focus {} view {} keys {} actions {}",
+                node.parent,
+                node.context,
+                node.focus_id.is_some(),
+                node.view_id.is_some(),
+                node.key_listeners.len(),
+                node.action_listeners.len(),
+            )
+        })
+        .collect();
+    let stats = LayoutStats {
+        build_time: Duration::ZERO,
+        prepaint_time: Duration::ZERO,
+        paint_time: Duration::ZERO,
+        compute_layout_time: Duration::ZERO,
+        measure_time: Duration::ZERO,
+        shape_time: Duration::ZERO,
+        ..window.layout_stats()
+    };
+    Drawn {
+        scene: window.describe_rendered_frame(),
+        layout_nodes: window.layout_node_count(),
+        dispatch,
+        a11y: a11y(window),
+        stats,
+        keys,
+    }
+}
+
+/// A frame of the gate, and what changes before it.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    /// The first frame.
+    First,
+    /// The host notified: built again, the nested view drawn from last frame.
+    Host,
+    /// The nested view notified alone: built again on its own.
+    Panel,
+    /// The shape scrolled (a scrolling `div` and a `list`), the host notified.
+    Scroll,
+    /// A key pressed in the focused element.
+    Key,
+}
+
+const STEPS: [Step; 9] = [
+    Step::First,
+    Step::Host,
+    Step::Panel,
+    Step::Scroll,
+    Step::Panel,
+    Step::Key,
+    Step::Host,
+    Step::Panel,
+    Step::Host,
+];
+
+fn draw(cx: &mut TestAppContext, window: WindowHandle<Host>) {
+    cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+}
+
+fn take(cx: &mut TestAppContext, window: WindowHandle<Host>) -> Drawn {
+    window
+        .update(cx, |host, window, _| {
+            let keys = host.keys.get();
+            drawn(window, keys)
+        })
+        .unwrap()
+}
+
+/// Drives a window of each wrap through the gate's frames, returning what
+/// each drew in each frame, and the parts the monitor timed in each.
+fn run(
+    shape: Shape,
+    direction: LayoutDirection,
+    wraps: &[Wrap],
+) -> (Vec<Vec<Drawn>>, Vec<Vec<monitor::PartTime>>) {
+    let mut cx = test_context();
+    let windows: Vec<WindowHandle<Host>> = wraps
+        .iter()
+        .map(|&how| {
+            cx.add_window(move |window, cx| {
+                window.set_layout_direction(direction);
+                window.set_a11y_active_for_tests(true);
+                Host::new(shape, how, cx)
+            })
+        })
+        .collect();
+    let mut frames: Vec<Vec<Drawn>> = windows.iter().map(|_| Vec::new()).collect();
+    for step in STEPS {
+        for &window in &windows {
+            cx.update_window(window.into(), |_, window, _| window.reset_layout_stats())
+                .unwrap();
+        }
+        for &window in &windows {
+            match step {
+                Step::First => {
+                    draw(&mut cx, window);
+                    window
+                        .update(&mut cx, |host, window, cx| window.focus(&host.focus, cx))
+                        .unwrap();
+                    draw(&mut cx, window);
+                }
+                Step::Host => {
+                    window
+                        .update(&mut cx, |host, _, cx| {
+                            host.tick += 1;
+                            cx.notify();
+                        })
+                        .unwrap();
+                }
+                Step::Panel => {
+                    let panel = window.read_with(&cx, |host, _| host.panel.clone()).unwrap();
+                    panel.update(&mut cx, |panel, cx| {
+                        panel.count += 1;
+                        cx.notify();
+                    });
+                }
+                Step::Scroll => {
+                    window
+                        .update(&mut cx, |host, _, cx| {
+                            host.scroll.set_offset(point(px(0.), px(-30.)));
+                            host.list.scroll_to(ListOffset {
+                                item_ix: 0,
+                                offset_in_item: px(5.),
+                            });
+                            cx.notify();
+                        })
+                        .unwrap();
+                }
+                Step::Key => {
+                    cx.simulate_keystrokes(window.into(), "a");
+                }
+            }
+            // Updates draw the windows they leave dirty as they flush; a
+            // window left dirty otherwise is drawn here.
+            let dirty = cx
+                .update_window(window.into(), |_, window, _| window.invalidator.is_dirty())
+                .unwrap();
+            if dirty {
+                draw(&mut cx, window);
+            }
+        }
+        for (ix, &window) in windows.iter().enumerate() {
+            frames[ix].push(take(&mut cx, window));
+        }
+    }
+    let parts = windows
+        .iter()
+        .map(|window| monitor::parts(window.window_id()))
+        .collect();
+    (frames, parts)
+}
+
+fn first_difference(a: &[Drawn], b: &[Drawn]) -> Option<(usize, String)> {
+    a.iter().zip(b).enumerate().find_map(|(ix, (a, b))| {
+        if a == b {
+            return None;
+        }
+        let what = if a.scene != b.scene {
+            let line = a
+                .scene
+                .iter()
+                .zip(&b.scene)
+                .position(|(a, b)| a != b)
+                .unwrap_or(a.scene.len().min(b.scene.len()));
+            format!(
+                "scene at line {line} ({} lines against {}): {:?} against {:?}",
+                a.scene.len(),
+                b.scene.len(),
+                a.scene.get(line),
+                b.scene.get(line)
+            )
+        } else if a.layout_nodes != b.layout_nodes {
+            format!("layout nodes {} against {}", a.layout_nodes, b.layout_nodes)
+        } else if a.dispatch != b.dispatch {
+            format!(
+                "dispatch tree of {} nodes against {}",
+                a.dispatch.len(),
+                b.dispatch.len()
+            )
+        } else if a.a11y != b.a11y {
+            let line = a
+                .a11y
+                .iter()
+                .zip(&b.a11y)
+                .position(|(a, b)| a != b)
+                .unwrap_or(a.a11y.len().min(b.a11y.len()));
+            format!(
+                "accessibility tree at line {line}: {:?} against {:?}",
+                a.a11y.get(line),
+                b.a11y.get(line)
+            )
+        } else if a.stats != b.stats {
+            format!("layout stats {:?} against {:?}", a.stats, b.stats)
+        } else {
+            format!("keys heard {} against {}", a.keys, b.keys)
+        };
+        Some((ix, what))
+    })
+}
+
+const WRAPS: [Wrap; 5] = [
+    Wrap::Bare,
+    Wrap::Part,
+    Wrap::PartAny,
+    Wrap::ExtraDiv,
+    Wrap::Reboxed,
+];
+
+fn gate(on: bool) {
+    let _serial = serial();
+    monitor::set_enabled(on);
+    for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
+        for shape in SHAPES {
+            let (frames, parts) = run(shape, direction, &WRAPS);
+            let bare = &frames[0];
+            let context = format!("{shape:?}, {direction:?}, monitor on: {on}");
+
+            // On, the parts were timed, and only where there are parts.
+            for (how, parts) in WRAPS.iter().zip(&parts) {
+                let keys: Vec<&str> = parts.iter().map(|part| part.key).collect();
+                let timed = on && matches!(how, Wrap::Part | Wrap::PartAny);
+                assert_eq!(
+                    !keys.is_empty(),
+                    timed,
+                    "{context}, {how:?}: parts timed {keys:?}"
+                );
+                if timed {
+                    assert!(keys.contains(&"panel"), "{context}, {how:?}: {keys:?}");
+                    assert!(
+                        parts.iter().all(|part| part.time > Duration::ZERO),
+                        "{context}, {how:?}: {parts:?}"
+                    );
+                }
+            }
+
+            // The gate compares something: the frames draw, the nested view
+            // is built again alone, the key is heard.
+            assert!(
+                bare.iter()
+                    .all(|frame| !frame.scene.is_empty() && frame.a11y.len() > 1),
+                "{context}: a frame drew nothing, or sent no accessibility tree"
+            );
+            // A view in a deferred draw is not always drawn from last frame
+            // when the view around it is built, nor built again alone; one
+            // in a list's row is drawn from last frame, but built with the
+            // view that renders the rows.
+            let deferred = matches!(shape, Shape::DeferredAround | Shape::DeferredInside);
+            let alone = !deferred && shape != Shape::List;
+            for (step, frame) in STEPS.iter().zip(bare) {
+                let stats = &frame.stats;
+                match step {
+                    Step::Host => assert!(
+                        stats.views_built >= 1 && (deferred || stats.views_reused >= 1),
+                        "{context}: the host was not built around the nested view drawn \
+                         from last frame: {stats:?}"
+                    ),
+                    Step::Panel if alone => assert_eq!(
+                        stats.views_built, 1,
+                        "{context}: the nested view was not built again alone: {stats:?}"
+                    ),
+                    Step::Panel => assert!(
+                        stats.views_built >= 1,
+                        "{context}: the nested view was not built: {stats:?}"
+                    ),
+                    _ => {}
+                }
+            }
+            if shape == Shape::Focus {
+                assert_eq!(
+                    bare.last().unwrap().keys,
+                    1,
+                    "{context}: the key was not heard"
+                );
+            }
+
+            for (how, wrapped) in WRAPS.iter().zip(&frames).skip(1) {
+                let difference = first_difference(bare, wrapped);
+                match how {
+                    Wrap::Part | Wrap::PartAny => {
+                        if let Some((step, what)) = difference {
+                            panic!(
+                                "{context}, {how:?}: frame {step} ({:?}) differs from the \
+                                 element alone: {what}",
+                                STEPS[step]
+                            );
+                        }
+                    }
+                    // An extra `div` is an extra layout node; an erased
+                    // element boxed again, an extra dispatch node.
+                    Wrap::ExtraDiv | Wrap::Reboxed => {
+                        let seen = if *how == Wrap::ExtraDiv {
+                            "layout nodes"
+                        } else {
+                            "dispatch tree"
+                        };
+                        assert!(
+                            matches!(&difference, Some((0, what)) if what.starts_with(seen)),
+                            "{context}: the gate does not see {how:?}, which is not                              transparent, by its {seen}: {difference:?}"
+                        );
+                    }
+                    Wrap::Bare => unreachable!(),
+                }
+            }
+        }
+    }
+}
+
+/// The gate, with the monitor off: `part()` draws as the element alone.
+#[test]
+fn a_part_draws_as_its_element_alone_with_the_monitor_off() {
+    gate(false);
+}
+
+/// The gate, with the monitor on: `part()` times its element and still
+/// draws as the element alone.
+#[test]
+fn a_part_draws_as_its_element_alone_with_the_monitor_on() {
+    gate(true);
+}
+
+/// A window drawing one line of text that changes each frame.
+struct Line {
+    tick: usize,
+}
+
+impl Render for Line {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(format!("frame {}", self.tick))
+            .child(div().size(px(10.)).bg(PALETTE[self.tick % PALETTE.len()]))
+    }
+}
+
+/// Draws the window again, with a line it has not drawn before.
+fn redraw(cx: &mut TestAppContext, window: WindowHandle<Line>) {
+    window
+        .update(cx, |line, _, cx| {
+            line.tick += 1;
+            cx.notify();
+        })
+        .unwrap();
+}
+
+/// Whether the window times its layout solve, and its shaping.
+fn switches(cx: &mut TestAppContext, window: impl Into<crate::AnyWindowHandle>) -> (bool, bool) {
+    cx.update_window(window.into(), |_, window, _| {
+        (
+            window.layout_engine.as_ref().unwrap().retention.timed,
+            window
+                .text_system
+                .line_layout_cache
+                .shaping
+                .shape_timed
+                .load(Ordering::Relaxed),
+        )
+    })
+    .unwrap()
+}
+
+fn close(cx: &mut TestAppContext, window: impl Into<crate::AnyWindowHandle>) {
+    cx.update_window(window.into(), |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// Off, as the app starts: nothing is kept, and no window's timing changes.
+#[test]
+fn the_monitor_is_off_by_default_and_changes_no_window() {
+    let _serial = serial();
+    assert!(!monitor::enabled());
+    assert!(!monitor::recording());
+    let mut cx = test_context();
+    let window = cx.add_window(|_, _| Line { tick: 0 });
+    for _ in 0..3 {
+        redraw(&mut cx, window);
+    }
+    assert_eq!(switches(&mut cx, window), (false, false));
+    let id = window.window_id();
+    assert!(monitor::frames(id).is_empty());
+    assert!(monitor::parts(id).is_empty());
+    assert_eq!(monitor::presents(id), monitor::Presents::default());
+    assert!(!monitor::recording());
+
+    // A window's counters read with the monitor off: frames, nothing timed.
+    let counters = cx
+        .update_window(window.into(), |_, window, _| monitor::counters(window))
+        .unwrap();
+    assert!(counters.frames >= 3, "{counters:?}");
+    assert!(counters.lines_shaped >= 3, "{counters:?}");
+    assert!(!counters.timed);
+    assert_eq!(counters.layout, Duration::ZERO);
+    assert_eq!(counters.shaping, Duration::ZERO);
+}
+
+/// On, each window times its layout and shaping from its next frame, a
+/// window opened later too, and keeps its frames from the frame after.
+#[test]
+fn turned_on_each_window_times_from_its_next_frame_one_opened_later_too() {
+    let _serial = serial();
+    let mut cx = test_context();
+    let first = cx.add_window(|_, _| Line { tick: 0 });
+    let second = cx.add_window(|_, _| Line { tick: 0 });
+
+    monitor::set_enabled(true);
+    assert!(monitor::enabled());
+    assert!(monitor::recording());
+    // Nothing changes in a window before it draws.
+    assert_eq!(switches(&mut cx, first), (false, false));
+
+    redraw(&mut cx, first);
+    assert_eq!(switches(&mut cx, first), (true, true));
+    assert_eq!(switches(&mut cx, second), (false, false));
+    redraw(&mut cx, second);
+    assert_eq!(switches(&mut cx, second), (true, true));
+    let later = cx.add_window(|_, _| Line { tick: 0 });
+    assert_eq!(switches(&mut cx, later), (true, true));
+
+    // The first frame after the monitor turned on starts the count.
+    assert!(monitor::frames(first.window_id()).is_empty());
+    redraw(&mut cx, first);
+    let frames = monitor::frames(first.window_id());
+    assert_eq!(frames.len(), 1);
+    assert!(frames[0].layout > Duration::ZERO, "{frames:?}");
+    assert_eq!(frames[0].lines_shaped, 1, "{frames:?}");
+    let counters = cx
+        .update_window(first.into(), |_, window, _| monitor::counters(window))
+        .unwrap();
+    assert!(counters.timed);
+}
+
+/// Off, everything kept goes at once, and each window the monitor turned
+/// timing on in turns it off at its next frame; a window that closes first
+/// is not waited for.
+#[test]
+fn turned_off_each_window_stops_timing_at_its_next_frame_and_nothing_is_kept() {
+    let _serial = serial();
+    let mut cx = test_context();
+    let windows: Vec<_> = (0..3)
+        .map(|_| cx.add_window(|_, _| Line { tick: 0 }))
+        .collect();
+    monitor::set_enabled(true);
+    for &window in &windows {
+        redraw(&mut cx, window);
+        redraw(&mut cx, window);
+    }
+    assert_eq!(monitor::frames(windows[0].window_id()).len(), 1);
+
+    monitor::set_enabled(false);
+    assert!(!monitor::enabled());
+    assert!(!monitor::recording());
+    assert!(monitor::frames(windows[0].window_id()).is_empty());
+    assert!(monitor::pending_off());
+    assert_eq!(switches(&mut cx, windows[0]), (true, true));
+
+    redraw(&mut cx, windows[0]);
+    assert_eq!(switches(&mut cx, windows[0]), (false, false));
+    assert_eq!(switches(&mut cx, windows[1]), (true, true));
+    assert!(monitor::pending_off());
+    redraw(&mut cx, windows[1]);
+    assert_eq!(switches(&mut cx, windows[1]), (false, false));
+    assert!(monitor::pending_off());
+
+    close(&mut cx, windows[2]);
+    redraw(&mut cx, windows[0]);
+    assert!(!monitor::pending_off());
+    assert_eq!(switches(&mut cx, windows[0]), (false, false));
+    assert!(!monitor::recording());
+}
+
+/// A window timed before the monitor turned on, as a test's
+/// `Window::reset_layout_stats` times it for good, keeps its timing when
+/// the monitor turns off.
+#[test]
+fn a_window_timed_before_the_monitor_keeps_its_timing() {
+    let _serial = serial();
+    let mut cx = test_context();
+    let window = cx.add_window(|_, _| Line { tick: 0 });
+    cx.update_window(window.into(), |_, window, _| window.reset_layout_stats())
+        .unwrap();
+    assert_eq!(switches(&mut cx, window), (true, true));
+
+    monitor::set_enabled(true);
+    redraw(&mut cx, window);
+    redraw(&mut cx, window);
+    monitor::set_enabled(false);
+    // The monitor turned nothing on, so it has nothing to turn off.
+    assert!(!monitor::pending_off());
+    redraw(&mut cx, window);
+    assert_eq!(switches(&mut cx, window), (true, true));
+}
+
+/// Paused, then resumed before a window drew: the monitor still knows it
+/// turned that window's timing on, and turns it off when it goes off again.
+#[test]
+fn resumed_before_a_window_draws_the_monitor_still_turns_its_timing_off_later() {
+    let _serial = serial();
+    let mut cx = test_context();
+    let window = cx.add_window(|_, _| Line { tick: 0 });
+    monitor::set_enabled(true);
+    redraw(&mut cx, window);
+    monitor::set_enabled(false);
+    assert!(monitor::pending_off());
+    monitor::set_enabled(true);
+    assert!(!monitor::pending_off());
+    redraw(&mut cx, window);
+    assert_eq!(switches(&mut cx, window), (true, true));
+
+    monitor::set_enabled(false);
+    assert!(monitor::pending_off());
+    redraw(&mut cx, window);
+    assert_eq!(switches(&mut cx, window), (false, false));
+    assert!(!monitor::pending_off());
+}
+
+/// The frames kept add up to what the window counted over them.
+#[test]
+fn the_frames_kept_add_up_to_the_window_counters() {
+    let _serial = serial();
+    let mut cx = test_context();
+    let window = cx.add_window(|_, _| Line { tick: 0 });
+    monitor::set_enabled(true);
+    redraw(&mut cx, window);
+    let stats = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, _| {
+            (window.layout_stats(), monitor::counters(window))
+        })
+        .unwrap()
+    };
+    let (before, _) = stats(&mut cx);
+    const DRAWN: usize = 6;
+    for _ in 0..DRAWN {
+        redraw(&mut cx, window);
+    }
+    let (after, counters) = stats(&mut cx);
+    let frames = monitor::frames(window.window_id());
+    assert_eq!(frames.len(), DRAWN);
+    assert!(
+        frames
+            .windows(2)
+            .all(|pair| pair[0].drawn_at <= pair[1].drawn_at)
+    );
+
+    let total = |field: fn(&monitor::Frame) -> Duration| frames.iter().map(field).sum::<Duration>();
+    let count = |field: fn(&monitor::Frame) -> u64| frames.iter().map(field).sum::<u64>();
+    assert_eq!(total(|f| f.build), after.build_time - before.build_time);
+    assert_eq!(
+        total(|f| f.prepaint),
+        after.prepaint_time - before.prepaint_time
+    );
+    assert_eq!(total(|f| f.paint), after.paint_time - before.paint_time);
+    assert_eq!(
+        total(|f| f.layout),
+        after.compute_layout_time - before.compute_layout_time
+    );
+    assert_eq!(total(|f| f.shaping), after.shape_time - before.shape_time);
+    assert_eq!(
+        count(|f| f.views_built),
+        after.views_built - before.views_built
+    );
+    assert_eq!(
+        count(|f| f.views_reused),
+        after.views_reused - before.views_reused
+    );
+    assert_eq!(
+        count(|f| f.nodes_created),
+        after.nodes_created - before.nodes_created
+    );
+    assert_eq!(
+        count(|f| f.nodes_reused),
+        after.nodes_reused - before.nodes_reused
+    );
+    assert_eq!(
+        count(|f| f.measure_calls),
+        after.measure_calls - before.measure_calls
+    );
+    assert_eq!(
+        count(|f| f.lines_shaped),
+        after.lines_shaped - before.lines_shaped
+    );
+    assert_eq!(after.frames - before.frames, DRAWN as u64);
+
+    // Each frame shaped its new line and timed its layout; nothing is empty.
+    assert!(frames.iter().all(|frame| frame.lines_shaped == 1
+        && frame.layout > Duration::ZERO
+        && frame.layout <= frame.prepaint
+        && frame.views_built == 1));
+    assert!(total(|f| f.shaping) > Duration::ZERO);
+
+    // The window's counters are the same numbers.
+    assert_eq!(counters.build, after.build_time);
+    assert_eq!(counters.prepaint, after.prepaint_time);
+    assert_eq!(counters.paint, after.paint_time);
+    assert_eq!(counters.layout, after.compute_layout_time);
+    assert_eq!(counters.measure, after.measure_time);
+    assert_eq!(counters.shaping, after.shape_time);
+    assert_eq!(counters.lines_shaped, after.lines_shaped);
+    assert_eq!(counters.frames, after.frames);
+    assert_eq!(
+        counters.layout_nodes,
+        cx.update_window(window.into(), |_, window, _| window.layout_node_count())
+            .unwrap()
+    );
+}
+
+/// A window keeps its last `FRAMES` frames, oldest first.
+#[test]
+fn a_window_keeps_its_last_frames_only() {
+    let _serial = serial();
+    let mut cx = test_context();
+    let window = cx.add_window(|_, _| Line { tick: 0 });
+    monitor::set_enabled(true);
+    redraw(&mut cx, window);
+    let mut drawn_at = Vec::new();
+    for _ in 0..monitor::FRAMES + 10 {
+        redraw(&mut cx, window);
+        drawn_at.push(monitor::frames(window.window_id()).last().unwrap().drawn_at);
+    }
+    let frames = monitor::frames(window.window_id());
+    assert_eq!(frames.len(), monitor::FRAMES);
+    assert_eq!(
+        frames
+            .iter()
+            .map(|frame| frame.drawn_at)
+            .collect::<Vec<_>>(),
+        drawn_at[10..]
+    );
+}
+
+/// A present is timed, and its time given to the frame drawn before it; a
+/// present with no frame before it counts on its own.
+#[test]
+fn a_present_is_timed_and_given_to_the_frame_before_it() {
+    let _serial = serial();
+    let mut cx = test_context();
+    let window = cx.add_window(|_, _| Line { tick: 0 });
+    monitor::set_enabled(true);
+    redraw(&mut cx, window);
+    redraw(&mut cx, window);
+    let id = window.window_id();
+    assert_eq!(monitor::frames(id).last().unwrap().present, None);
+
+    let platform = cx.test_window(window.into());
+    let present = || {
+        platform.simulate_frame_request(crate::RequestFrameOptions {
+            require_presentation: true,
+            ..Default::default()
+        })
+    };
+    present();
+    let presents = monitor::presents(id);
+    assert_eq!(presents.count, 1);
+    let frame = *monitor::frames(id).last().unwrap();
+    assert_eq!(frame.present, Some(presents.time));
+
+    present();
+    let presents = monitor::presents(id);
+    assert_eq!(presents.count, 2);
+    assert_eq!(monitor::frames(id).last().unwrap().present, frame.present);
+    assert_eq!(monitor::frames(id).len(), 1);
+}
+
+fn sample(frames: u64) -> monitor::GpuSample {
+    monitor::GpuSample {
+        frames,
+        time: Duration::from_micros(frames * 100),
+        memory: monitor::GpuMemory {
+            text: frames * 1024,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+/// A renderer's numbers go to the window whose atlas it names, replace the
+/// last, and go with the window.
+#[test]
+fn a_gpu_sample_goes_to_its_window_and_goes_with_it() {
+    let _serial = serial();
+    let mut cx = test_context();
+    let first = cx.add_window(|_, _| Line { tick: 0 });
+    let second = cx.add_window(|_, _| Line { tick: 0 });
+    let key = |cx: &mut TestAppContext, window: WindowHandle<Line>| {
+        cx.update_window(window.into(), |_, window, _| {
+            monitor::atlas_key(&window.sprite_atlas)
+        })
+        .unwrap()
+    };
+    let gpu = |cx: &mut TestAppContext, window: WindowHandle<Line>| {
+        cx.update_window(window.into(), |_, window, _| monitor::gpu(window))
+            .unwrap()
+    };
+    let (first_key, second_key) = (key(&mut cx, first), key(&mut cx, second));
+    assert_ne!(first_key, second_key);
+
+    // Off, nothing is kept.
+    monitor::publish_gpu(first_key, sample(1));
+    assert_eq!(gpu(&mut cx, first), None);
+
+    monitor::set_enabled(true);
+    monitor::publish_gpu(first_key, sample(1));
+    monitor::publish_gpu(second_key, sample(2));
+    assert_eq!(gpu(&mut cx, first), Some(sample(1)));
+    assert_eq!(gpu(&mut cx, second), Some(sample(2)));
+    monitor::publish_gpu(first_key, sample(3));
+    assert_eq!(gpu(&mut cx, first), Some(sample(3)));
+    assert_eq!(gpu(&mut cx, second), Some(sample(2)));
+
+    redraw(&mut cx, second);
+    redraw(&mut cx, second);
+    assert_eq!(monitor::frames(second.window_id()).len(), 1);
+    close(&mut cx, second);
+    redraw(&mut cx, first);
+    assert_eq!(monitor::gpu_samples_kept(), 1);
+    assert!(monitor::frames(second.window_id()).is_empty());
+    assert_eq!(gpu(&mut cx, first), Some(sample(3)));
+
+    monitor::set_enabled(false);
+    assert_eq!(gpu(&mut cx, first), None);
+}
+
+/// The glyph boxes, except that the platform takes 1 ms to shape a line
+/// that starts with "slow".
+struct SlowShaping(GlyphBoxTextSystem);
+
+impl PlatformTextSystem for SlowShaping {
+    fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        self.0.add_fonts(fonts)
+    }
+
+    fn all_font_names(&self) -> Vec<String> {
+        self.0.all_font_names()
+    }
+
+    fn font_id(&self, descriptor: &Font) -> Result<FontId> {
+        self.0.font_id(descriptor)
+    }
+
+    fn font_metrics(&self, font_id: FontId) -> FontMetrics {
+        self.0.font_metrics(font_id)
+    }
+
+    fn typographic_bounds(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Bounds<f32>> {
+        self.0.typographic_bounds(font_id, glyph_id)
+    }
+
+    fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
+        self.0.advance(font_id, glyph_id)
+    }
+
+    fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
+        self.0.glyph_for_char(font_id, ch)
+    }
+
+    fn glyph_raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        self.0.glyph_raster_bounds(params)
+    }
+
+    fn rasterize_glyph(
+        &self,
+        params: &RenderGlyphParams,
+        raster_bounds: Bounds<DevicePixels>,
+    ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+        self.0.rasterize_glyph(params, raster_bounds)
+    }
+
+    fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        if text.starts_with("slow") {
+            spin(Duration::from_millis(1));
+        }
+        self.0.layout_line(text, font_size, runs)
+    }
+
+    fn recommended_rendering_mode(&self, font_id: FontId, font_size: Pixels) -> TextRenderingMode {
+        self.0.recommended_rendering_mode(font_id, font_size)
+    }
+}
+
+fn spin(time: Duration) {
+    let started_at = std::time::Instant::now();
+    while started_at.elapsed() < time {
+        std::hint::spin_loop();
+    }
+}
+
+/// A leaf whose measurement takes 1 ms. Its width changes each frame, so a
+/// replay of last frame's measurement does not stand and the layout solve
+/// measures it again.
+struct SlowLeaf(f32);
+
+impl Element for SlowLeaf {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        _: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let width = px(self.0);
+        let layout = window.request_measured_layout(crate::Style::default(), move |_, _, _, _| {
+            spin(Duration::from_millis(1));
+            size(width, px(12.))
+        });
+        (layout, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Self::PrepaintState {
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        _: &mut Self::PrepaintState,
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+}
+
+/// An outer part spending 2 ms of its own in prepaint, around an inner part,
+/// erased, holding a list whose rows are laid out in the list's prepaint,
+/// inside the inner part: their measurements (1 ms each) in the layout
+/// solve (and in a replay before it), and their text shaped (1 ms a line)
+/// as each row asks for its layout.
+struct Nest {
+    tick: usize,
+    rows: ListState,
+}
+
+impl Render for Nest {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (tick, rows) = (self.tick, self.rows.clone());
+        div().size_full().child(part("outer", || {
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    crate::canvas(|_, _, _| spin(Duration::from_millis(2)), |_, _, _, _| {})
+                        .size(px(10.)),
+                )
+                .child(part("inner", move || {
+                    list(rows, move |ix, _, _| {
+                        div()
+                            .flex()
+                            .child(SlowLeaf(20. + (tick % 5) as f32))
+                            .child(format!("slow {tick} {ix}"))
+                            .into_any_element()
+                    })
+                    .h(px(100.))
+                    .into_any_element()
+                }))
+        }))
+    }
+}
+
+/// A part's own time leaves out the parts inside it and the layout solves
+/// inside it, so nothing is counted twice: the parts' times and the layout
+/// add up to no more than the frame.
+#[test]
+fn a_part_counts_its_own_time_only() {
+    let _serial = serial();
+    let mut cx =
+        TestAppContext::with_text_system(Arc::new(SlowShaping(GlyphBoxTextSystem(NoopTextSystem))));
+    let window = cx.add_window(|_, _| Nest {
+        tick: 0,
+        rows: ListState::new(4, ListAlignment::Top, px(0.)),
+    });
+    monitor::set_enabled(true);
+    let next = |cx: &mut TestAppContext| {
+        window
+            .update(cx, |nest, _, cx| {
+                nest.tick += 1;
+                cx.notify();
+            })
+            .unwrap();
+    };
+    // The first frame turns timing on.
+    next(&mut cx);
+    for _ in 0..3 {
+        let before = monitor::parts(window.window_id());
+        next(&mut cx);
+        let after = monitor::parts(window.window_id());
+        let frame = *monitor::frames(window.window_id()).last().unwrap();
+        let spent = |key: &str| {
+            let of = |parts: &[monitor::PartTime]| {
+                parts
+                    .iter()
+                    .find(|part| part.key == key)
+                    .map_or(Duration::ZERO, |part| part.time)
+            };
+            of(&after) - of(&before)
+        };
+        let (outer, inner) = (spent("outer"), spent("inner"));
+        // The rows were measured in the layout solve, and their text
+        // shaped, inside the inner part: the shaping is its own, the layout
+        // solve is not.
+        assert!(frame.layout >= Duration::from_millis(4), "{frame:?}");
+        assert!(frame.shaping >= Duration::from_millis(4), "{frame:?}");
+        assert!(
+            outer >= Duration::from_millis(2),
+            "outer {outer:?}, {frame:?}"
+        );
+        assert!(
+            inner >= Duration::from_millis(4),
+            "inner {inner:?}, {frame:?}"
+        );
+        assert!(
+            outer + inner + frame.layout <= frame.work(),
+            "outer {outer:?} and inner {inner:?} with the layout {:?} come to more than \
+             the frame's work {:?}",
+            frame.layout,
+            frame.work()
+        );
+    }
+}
+
+/// A view around a part, put in its parent inside another part.
+struct Leaf {
+    count: usize,
+}
+
+impl Render for Leaf {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        part("inside", || {
+            div()
+                .w(px(80.))
+                .h(px(20.))
+                .bg(PALETTE[self.count % PALETTE.len()])
+                .child(format!("leaf {}", self.count))
+        })
+    }
+}
+
+struct AroundLeaf {
+    leaf: Entity<Leaf>,
+}
+
+impl Render for AroundLeaf {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(part("around", || self.leaf.clone()))
+    }
+}
+
+/// A view notified alone is built again without the view around it, so a
+/// part put around it in its parent sees nothing of that frame, while a part
+/// inside it, around what it renders, counts it.
+#[test]
+fn a_view_built_again_alone_counts_to_the_part_inside_it_not_around_it() {
+    let _serial = serial();
+    let mut cx = test_context();
+    let window = cx.add_window(|_, cx| AroundLeaf {
+        leaf: cx.new(|_| Leaf { count: 0 }),
+    });
+    monitor::set_enabled(true);
+    let leaf = window.read_with(&cx, |view, _| view.leaf.clone()).unwrap();
+    let notify_leaf = |cx: &mut TestAppContext| {
+        leaf.update(cx, |leaf, cx| {
+            leaf.count += 1;
+            cx.notify();
+        })
+    };
+    notify_leaf(&mut cx);
+    let time = |key: &str| {
+        monitor::parts(window.window_id())
+            .iter()
+            .find(|part| part.key == key)
+            .map_or(Duration::ZERO, |part| part.time)
+    };
+    let (around, inside) = (time("around"), time("inside"));
+    notify_leaf(&mut cx);
+    let frame = *monitor::frames(window.window_id()).last().unwrap();
+    assert_eq!((frame.views_built, frame.views_reused), (1, 1), "{frame:?}");
+    assert_eq!(time("around"), around);
+    assert!(time("inside") > inside);
+}
+
+/// A view whose popover's content spends 2 ms of its own in prepaint, with
+/// a part around the `deferred` element or inside it.
+struct Popover {
+    inside: bool,
+}
+
+impl Render for Popover {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let content = || {
+            div().child(
+                crate::canvas(|_, _, _| spin(Duration::from_millis(2)), |_, _, _, _| {})
+                    .size(px(10.)),
+            )
+        };
+        let popover = if self.inside {
+            deferred(anchored().child(part("popover", content))).into_any_element()
+        } else {
+            part("popover", || deferred(anchored().child(content()))).into_any_element()
+        };
+        div().size_full().child(popover)
+    }
+}
+
+/// The window prepaints and paints a `deferred` element's child after
+/// everything else, so a part around the `deferred` element misses that
+/// draw, and a part inside it counts it.
+#[test]
+fn a_part_inside_a_deferred_element_counts_its_draw_and_one_around_it_does_not() {
+    let _serial = serial();
+    let mut cx = test_context();
+    monitor::set_enabled(true);
+    for inside in [false, true] {
+        let window = cx.add_window(move |_, _| Popover { inside });
+        cx.update_window(window.into(), |_, window, _| window.refresh())
+            .unwrap();
+        cx.run_until_parked();
+        let popover = monitor::parts(window.window_id())
+            .iter()
+            .find(|part| part.key == "popover")
+            .map_or(Duration::ZERO, |part| part.time);
+        assert_eq!(
+            popover >= Duration::from_millis(4),
+            inside,
+            "inside: {inside}, {popover:?}"
+        );
+    }
+}
