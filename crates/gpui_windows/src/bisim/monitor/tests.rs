@@ -9,6 +9,7 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::rc::Rc;
 use std::slice;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -16,8 +17,9 @@ use std::time::{Duration, Instant};
 use gpui::bisim_monitor::{GpuPasses, GpuReport};
 use gpui::{
     AtlasKey, AtlasTile, Bounds, ContentMask, Corners, DevicePixels, FontId, Glass, GlyphId, Hsla,
-    ImageId, MonochromeSprite, PlatformAtlas, PolychromeSprite, Quad, RenderGlyphParams,
-    RenderImageParams, ScaledPixels, Scene, TransformationMatrix, point, px, rgba, size,
+    ImageId, LayerFrame, LayerKey, MonochromeSprite, PlatformAtlas, PolychromeSprite, Quad,
+    RenderGlyphParams, RenderImageParams, ScaledPixels, Scene, TileCoord, TransformationMatrix,
+    layer_tile_id, layer_tile_texture_id, point, px, rgba, size,
 };
 use windows::Win32::{
     Foundation::HMODULE,
@@ -982,6 +984,96 @@ fn the_census_counts_the_atlas_and_glass_after_they_draw() {
         assert_eq!(report.adapter_luid, luid, "{name}");
         assert_eq!(report.software, software, "{name}");
         assert_eq!(software, name == "WARP", "{name}");
+    }
+}
+
+/// A window whose content is one scroll layer of one tile the whole
+/// window's size, composited over a background, as a list scrolled by the
+/// wheel draws.
+fn layered() -> Scene {
+    let key = LayerKey(7);
+    let tile = TileCoord { x: 0, y: 0 };
+    let mut content = Scene::default();
+    for row in 0..8 {
+        let colors = [0xf472b6ff, 0x60a5faff, 0xfbbf24ff, 0x34d399ff];
+        content.insert_primitive(quad(
+            sp(8., 8. + row as f32 * 30., 240., 24.),
+            colors[row % 4],
+        ));
+    }
+    content.finish();
+    let layer = LayerFrame {
+        key,
+        generation: 1,
+        background: rgba(0x336699ff),
+        tile_size: WIDTH,
+        content: Rc::new(content).into(),
+        dirty_tiles: vec![tile],
+    };
+    let viewport = sp(0., 0., WIDTH as f32, HEIGHT as f32);
+    let mut scene = Scene::default();
+    scene.insert_primitive(quad(viewport, 0x336699ff));
+    scene.push_layer(viewport);
+    let bounds = layer.tile_bounds(tile);
+    scene.insert_primitive(PolychromeSprite {
+        order: 0,
+        pad: 0,
+        grayscale: false.into(),
+        opacity: 1.,
+        bounds: sp(
+            bounds.origin.x.0,
+            bounds.origin.y.0,
+            WIDTH as f32,
+            HEIGHT as f32,
+        ),
+        content_mask: ContentMask { bounds: viewport },
+        corner_radii: Corners::default(),
+        tile: AtlasTile {
+            texture_id: layer_tile_texture_id(key),
+            tile_id: layer_tile_id(tile),
+            padding: 0,
+            bounds: Bounds {
+                origin: point(DevicePixels(0), DevicePixels(0)),
+                size: size(DevicePixels(WIDTH as i32), DevicePixels(HEIGHT as i32)),
+            },
+        },
+    });
+    scene.pop_layer();
+    scene.layers.frames.push(layer);
+    scene.finish();
+    scene
+}
+
+/// A scroll layer is timed as its tile is rasterized and as it is
+/// composited, the window's own shapes between, and its tile's bytes are
+/// counted.
+#[test]
+fn scroll_layers_are_timed_and_their_tiles_counted() {
+    let monitor = monitor();
+    monitor.set(true);
+    for mut harness in harnesses() {
+        let name = harness.name.clone();
+        let scene = layered();
+        harness.draw(&scene);
+        let kinds = harness.open_kinds();
+        assert_eq!(
+            kinds,
+            [Kind::ScrollLayers, Kind::Shapes, Kind::ScrollLayers],
+            "{name}"
+        );
+        let report = harness.present();
+        harness.finish();
+        let memory = report.memory.expect("counted at the first present");
+        assert_eq!(
+            memory.scroll_layers,
+            crate::fast::layers::tile_cache::tile_bytes(WIDTH),
+            "{name}"
+        );
+        // The next frame composites the tile it holds, rasterizing nothing.
+        let (_, frame) = harness.present_until_read(&scene);
+        eprintln!("{name}: {frame:?}");
+        assert!(frame.scroll_layers > Duration::ZERO, "{name}: {frame:?}");
+        assert!(frame.shapes > Duration::ZERO, "{name}: {frame:?}");
     }
 }
 

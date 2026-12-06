@@ -1812,15 +1812,20 @@ reports both at each present, while the monitor is on.
   turn; the pre-pass opening the frame as shapes; a frame read before the GPU
   had it dropped and counted, never read as nothing (WARP and NVIDIA's
   driver give not ready at once; Intel's had finished it, and it is read
-  whole); without a device, a clock or timestamp not ready or failed, a
-  disjoint clock, no frequency and timestamps going back each dropping the
-  frame, and spans counted to their kinds at the clock's frequency; at most
+  whole, so the test needs one driver that does not hand work over by
+  itself); without a device (no driver gives a disjoint clock on demand), a
+  clock or timestamp not ready or failed, a disjoint clock, no frequency and
+  timestamps going back each dropping the frame, and spans counted to their
+  kinds at the clock's frequency; at most
   33 queries a frame, the rest of a frame past its last timestamp but one
   counted as other, and four times as many for the ring; off, no ring and no
   query, and turned off, every query freed at the next present (only the
   test's own reference left) and a frame left open ended; the timer on a
   second device making its ring again, its open frame ended and its frames
-  in flight counted dropped, then read there as before; a frame drawn and
+  in flight counted dropped, then read there as before (on two WARP
+  devices, which every machine has); a scroll layer timed as its tile is
+  rasterized and as it is composited, the window's shapes between, and its
+  tile's bytes counted; a frame drawn and
   never presented ended by another window's first note on the same device,
   its owner dropping it and nothing left open; glass timed in its capture,
   blur and composite; the census at the first present (the atlas's first
