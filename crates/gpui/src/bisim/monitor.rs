@@ -21,6 +21,10 @@
 //!   holds ([`gpu`]), and its last [`FRAMES`] frames timed on the GPU
 //!   ([`gpu_frames`]).
 //!
+//! What a window's frames hold in memory ([`frame_memory`]: the element
+//! arena and the window's two scenes) is read from the window itself when
+//! asked, the monitor on or off, and kept nowhere.
+//!
 //! The layout solve and text shaping are timed only in a window whose
 //! timing switches are on (`LayoutRetention::timed`, `LineShaping::shape_timed`).
 //! A window being updated cannot be reached from another window's update,
@@ -495,6 +499,59 @@ pub fn gpu_frames(window: &Window) -> Vec<GpuPasses> {
             .and_then(|recorder| recorder.gpu.iter().find(|record| record.key == key))
             .map_or_else(Vec::new, |record| record.frames.iter().copied().collect())
     })
+}
+
+/// What a window's frames hold in memory, in bytes: an estimate, from the
+/// room their lists have, not counted byte by byte. See [`frame_memory`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameMemory {
+    /// The element arena every window of the app builds its frames in, its
+    /// chunks whole: the same figure from each window, so count it once.
+    pub arena: usize,
+    /// The window's two scenes, the one on screen and the one built next:
+    /// the room of their lists of paint operations and primitives. What a
+    /// primitive holds elsewhere (a path's points) and the scene's own
+    /// bookkeeping are left out.
+    pub scenes: usize,
+}
+
+impl FrameMemory {
+    /// The arena and the scenes.
+    pub fn total(&self) -> usize {
+        self.arena + self.scenes
+    }
+}
+
+/// What `window`'s frames hold in memory now (see [`FrameMemory`]), the
+/// monitor on or off: read outside the window's draw, where the arena is
+/// not in use (a draw holding it reads as no arena).
+pub fn frame_memory(window: &Window, cx: &App) -> FrameMemory {
+    let arena = cx
+        .element_arena
+        .try_borrow()
+        .map_or(0, |arena| arena.capacity());
+    FrameMemory {
+        arena,
+        scenes: scene_bytes(&window.rendered_frame.scene)
+            + scene_bytes(&window.next_frame.scene),
+    }
+}
+
+/// The room of a scene's lists, in bytes.
+fn scene_bytes(scene: &crate::Scene) -> usize {
+    fn room<T>(list: &Vec<T>) -> usize {
+        list.capacity() * std::mem::size_of::<T>()
+    }
+    room(&scene.paint_operations)
+        + room(&scene.shadows)
+        + room(&scene.quads)
+        + room(&scene.paths)
+        + room(&scene.underlines)
+        + room(&scene.monochrome_sprites)
+        + room(&scene.subpixel_sprites)
+        + room(&scene.polychrome_sprites)
+        + room(&scene.surfaces)
+        + room(&scene.native_views)
 }
 
 /// What a window's renderer has reported, by the key of its atlas.

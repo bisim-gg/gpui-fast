@@ -276,8 +276,8 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
   `gpui::bisim_monitor`: `set_enabled`, `enabled`, `counters` (`Counters`),
   `layout_clock`, `frames` (`Frame`, `FRAMES`), `presents` (`Presents`),
   `part` (`Part`), `parts` (`PartTime`), `gpu` (`GpuSample`, `GpuMemory`
-  with `total`) and `gpu_frames` (`GpuPasses`, with `glass` and `total`).
-  Hidden from the docs, for renderer crates: `publish_gpu`, `GpuReport` and
+  with `total`), `gpu_frames` (`GpuPasses`, with `glass` and `total`) and
+  `frame_memory` (`FrameMemory`, with `total`). Hidden from the docs, for renderer crates: `publish_gpu`, `GpuReport` and
   `atlas_key`. See [Performance monitor](#performance-monitor).
 
 `LineLayout`, `ShapedRun` and `ShapedGlyph` keep upstream's fields: GPUI Kit
@@ -1401,6 +1401,15 @@ part of the app takes in them, and the GPU's numbers, which
   passes summed by kind, presents and their waits) with the last memory and
   adapter, and `gpu_frames` the last 240 frames read, each with its passes,
   for the app to take percentiles from. Both find a window by its atlas.
+- **Frame memory** (`frame_memory`): what a window's frames hold, read
+  from the window when asked, the monitor on or off, and kept nowhere: the
+  app's element arena, its chunks whole (one arena for every window, so the
+  same figure from each), and the room of the lists of the window's two
+  scenes (paint operations and every kind of primitive), the one on screen
+  and the one built next. What a primitive holds elsewhere (a path's
+  points) and a scene's private bookkeeping are left out, so it is an
+  estimate. A draw holding the arena reads as no arena: read it between
+  frames.
 - **Closed windows.** Nothing tells the monitor a window closed, so at the
   next frame any window draws, the frames, presents, parts, notes and GPU
   numbers of windows that are gone go.
@@ -1489,6 +1498,8 @@ reports both at each present, while the monitor is on.
   one clock read around each layout computation and each measurement in
   it, and around each line the platform shapes (only lines the caches
   miss).
+- `frame_memory` runs only when an app asks, on or off: a borrow of the
+  arena and the room of twenty lists, nothing kept.
 - The renderer, off: each batch's `mark`, the pre-pass's and each glass
   pass's `note` is one relaxed load; `presenting` is two (the monitor's
   switch, and whether a frame is open). No ring, query or clock read
@@ -1802,7 +1813,9 @@ reports both at each present, while the monitor is on.
   erased part is found by its element's type (`AnyElement::downcast_mut`),
   wrapped once or twice, erased first or not; off, an erased part around an
   element erased first is that same allocation, where on it takes a slot of
-  its own.
+  its own; a window's frame memory is the app's element arena (the same
+  from another window) and its two scenes, which grow by at least 3000
+  quads' room once it draws 3000 squares, where the other window's do not.
 - Performance monitor, the renderer: `cargo test -p gpui_windows --lib
   bisim::monitor`, offscreen on WARP and on each hardware adapter of the
   machine (here an RTX 3080 Ti and an Intel UHD 770), the monitor forced on

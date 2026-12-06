@@ -1820,3 +1820,68 @@ fn off_an_erased_part_takes_nothing_more_than_its_element() {
         assert_eq!(address(&nested) == alone, !on, "monitor on: {on}");
     }
 }
+
+/// A window drawing `n` filled squares.
+struct Squares {
+    n: usize,
+}
+
+impl Render for Squares {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().flex().flex_wrap().children(
+            (0..self.n).map(|ix| div().size(px(2.)).bg(PALETTE[ix % PALETTE.len()])),
+        )
+    }
+}
+
+/// What a window's frames hold is read from the window, the monitor on or
+/// off: the app's element arena (one for every window, so the same from
+/// each) and the window's two scenes, which grow with what it draws.
+#[test]
+fn a_windows_frame_memory_is_its_arena_and_its_scenes() {
+    let mut cx = test_context();
+    let small = cx.add_window(|_, _| Squares { n: 1 });
+    let large = cx.add_window(|_, _| Squares { n: 1 });
+    let read = |cx: &mut TestAppContext, window: WindowHandle<Squares>| {
+        cx.update_window(window.into(), |_, window, cx| {
+            (
+                monitor::frame_memory(window, cx),
+                cx.element_arena.borrow().capacity(),
+            )
+        })
+        .unwrap()
+    };
+    let (before, arena) = read(&mut cx, large);
+    assert!(arena >= 1 << 20, "{arena}");
+    assert_eq!(before.arena, arena);
+    assert_eq!(before.total(), before.arena + before.scenes);
+
+    // Two frames of 3000 squares: the scene drawn and the one built next
+    // each held them once.
+    const SQUARES: usize = 3000;
+    for _ in 0..2 {
+        large
+            .update(&mut cx, |squares, _, cx| {
+                squares.n = SQUARES;
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        large
+            .update(&mut cx, |_, window, _| window.refresh())
+            .unwrap();
+        cx.run_until_parked();
+    }
+    let (after, arena) = read(&mut cx, large);
+    assert_eq!(after.arena, arena);
+    let quads = SQUARES * std::mem::size_of::<crate::Quad>();
+    assert!(
+        after.scenes >= before.scenes + quads,
+        "{before:?} then {after:?}"
+    );
+    // The arena is the app's: the same from the other window, whose scenes
+    // stay small.
+    let (other, _) = read(&mut cx, small);
+    assert_eq!(other.arena, after.arena);
+    assert!(other.scenes < after.scenes, "{other:?} against {after:?}");
+}
