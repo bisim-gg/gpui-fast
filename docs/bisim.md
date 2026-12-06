@@ -1355,11 +1355,17 @@ GPU's numbers. No crate was added, nor a Cargo feature: gpui's own
   part around it without its layout solve, which the part around takes out
   from its own clock, so nothing is taken out twice. The times add up per
   window and key since the monitor turned on; the app diffs them each
-  second. An element already erased (an `AnyElement`, as `.children(menu)`
-  hands over) is drawn by a draw of its own already, and boxed as any other
-  element it would be drawn inside a second one, with a layout key and a
-  dispatch node of its own; so `Part::into_any` times it inside its own
-  draw instead (`Timed`, which forwards every method of `ElementObject`).
+  second. Erased, as `.child()` and `.children()` erase what they are given,
+  a part is not boxed as other elements are: boxed, it would be drawn in a
+  draw of its own, and an element erased already inside it (an
+  `AnyElement`, as `.children(menu)` hands over, or a part around one) in a
+  second one, with a layout key and a dispatch node of its own. So
+  `Part::into_any` erases the element as it would be alone and times it
+  inside the element's own draw (`Timed`, which forwards every method of
+  `ElementObject`); a parent that looks a child up by its type
+  (`AnyElement::downcast_mut`) still finds the element. `Part`'s own
+  `Element` methods are what a delegate holding a part (GPUI Kit's
+  `A11yDisabled`, say) draws it through.
 - **GPU** (`publish_gpu`, `gpu`): a renderer publishes its numbers (frames
   timed and dropped, GPU time by kind of batch, memory by owner, the
   adapter) under the address of the window's sprite atlas (`atlas_key`), and
@@ -1373,8 +1379,11 @@ GPU's numbers. No crate was added, nor a Cargo feature: gpui's own
 
 - Off: `frame_drawn` is two relaxed loads (`ON`, `PENDING_OFF`) a drawn
   frame in each window, `present_timer` one a present, `part` one as it
-  builds and one in each phase. Nothing is allocated, no clock is read and
-  no timing switch is touched: the window is as it was.
+  builds and one in each phase. No clock is read and no timing switch is
+  touched: the window is as it was. The hooks allocate nothing; a part
+  takes one more slot in the frame's element arena (the `Timed` around its
+  element, a bump the arena frees with the frame) on and off alike, so that
+  it is drawn the same either way.
 - On: the window's counters copied once a frame and a frame pushed into
   its ring (allocated once, 240 frames); two clock reads and a borrow of
   the recorder for each phase of each part, and for its build; one clock
@@ -1401,10 +1410,9 @@ GPU's numbers. No crate was added, nor a Cargo feature: gpui's own
   too. Shaping is timed apart (`Frame::shaping`) inside whatever part did it.
 - A part's time is wall time on the main thread: a part that waits (a lock,
   a blocking call) counts the wait.
-- `Part<E>` is not `E`: a parent that looks for a child by its type
-  (`AnyElement::downcast_mut`) does not find a wrapped one, unless it was
-  erased before it was wrapped. GPUI Kit's input groups do; parts wrap whole
-  areas of an app, not the children of such controls.
+- A view in a list's row is built with the view that renders the rows,
+  never again on its own (the gate checks it), so a list's rows count to
+  the part around the list.
 - `Window::reset_layout_stats` called while the monitor is on, in a window
   the monitor turned timing on in, is undone when the monitor turns off.
   Test support only.
@@ -1599,16 +1607,18 @@ GPU's numbers. No crate was added, nor a Cargo feature: gpui's own
 - Performance monitor: `cargo test -p gpui --features test-support --lib
   bisim::tests::monitor`. First the gate everything an app builds on
   `part()` rests on (`a_part_draws_as_its_element_alone_with_the_monitor_off`
-  and `_on`): five windows driven in step through nine frames (the first; the
+  and `_on`): seven windows driven in step through nine frames (the first; the
   host built again around a nested view drawn from last frame; the nested
   view built again alone; a scroll; a key), with each shape Bisim's app
   wraps (an entity view, cached or not; a scrolling `div` with an id; a
   `list`; content under `deferred` and `anchored`, the part around the
   `deferred` element and inside it; a focus handle with a key context and a
   key listener), left to right and right to left, the monitor off and on.
-  The window with `part()` around the element as built, and the one with it
-  around the element erased first, draw in every frame what the window
-  without it draws: the scene and hitboxes, the layout node count, the
+  The windows with `part()` around the element as built, around the element
+  erased first, around a part around the element erased first, and inside
+  a plain delegate (which draws the part through its `Element` methods)
+  draw in every frame what the window without it draws: the scene and
+  hitboxes, the layout node count, the
   dispatch tree (parents, key contexts, focus, views, listeners), the
   accessibility tree, the layout counters (views built and drawn from last
   frame, nodes created and carried over, style and child writes,
@@ -1636,7 +1646,9 @@ GPU's numbers. No crate was added, nor a Cargo feature: gpui's own
   solve: the two parts and the layout come to no more than the frame's
   work, which fails if either is not taken out); a view built again alone
   counts to a part inside it and not to one around it; a part inside a
-  `deferred` element counts its draw and one around it does not.
+  `deferred` element counts its draw and one around it does not; an erased
+  part is found by its element's type (`AnyElement::downcast_mut`), wrapped
+  once or twice, erased first or not.
 - `cargo run --release --example bisim_run_size -p gpui`: messages as Bisim
   draws them, each before (every run at the text's size) and with inline
   code at 0.85 and the edited mark at 0.67, a wrapped one with every caret

@@ -2,8 +2,10 @@
 //! each part of an app costs in them, for an app's own monitor window to show.
 //!
 //! Off, nothing is kept and nothing is timed: each hook costs one or two
-//! relaxed loads of [`ON`] and [`PENDING_OFF`], and [`part`] one load per
-//! phase. [`set_enabled`] creates a recorder on the thread that calls it (the
+//! relaxed loads of [`ON`] and [`PENDING_OFF`], and [`part`] one load as it
+//! builds and one per phase, besides the slot in the frame's element arena
+//! it takes on and off alike, so that it is drawn the same either way.
+//! [`set_enabled`] creates a recorder on the thread that calls it (the
 //! main thread, where every window draws) and drops it again; everything the
 //! monitor keeps lives in it:
 //! - for each window, its last [`FRAMES`] frames ([`frames`]), diffed from the
@@ -696,9 +698,11 @@ fn timed_phase<R>(
 ///
 /// The element is drawn exactly as it would be alone, the monitor on or off:
 /// the same layout nodes and keys, element ids, dispatch nodes, accessibility
-/// nodes and scene, and the same views drawn from last frame. An element
-/// already erased (an [`AnyElement`]) is timed inside its own draw rather
-/// than drawn again in another.
+/// nodes and scene, and the same views drawn from last frame. Erased, a part
+/// is its element erased as it would be alone, timed inside the element's
+/// own draw (so a parent that looks a child up by its type still finds the
+/// element); held by a delegate that draws it as an `Element`, it forwards
+/// every method of `Element` to its element.
 ///
 /// What it does not see: a view inside it built again on its own (a view
 /// notified alone is drawn again without the view around it), which counts
@@ -802,28 +806,13 @@ impl<E: Element> Element for Part<E> {
         self.inner.a11y_synthetic_children(prepaint, builder);
     }
 
-    /// An erased element is drawn by a draw of its own already; boxed as any
-    /// other element, it would be drawn inside a second one, with a layout
-    /// key and a dispatch node of its own. So it is timed inside its own
-    /// draw instead ([`Timed`]).
+    /// The element erased as it would be alone, timed inside its own draw
+    /// ([`Timed`]). Boxed as any other element, a part would be drawn in a
+    /// draw of its own, and the element inside it in a second one wherever
+    /// the element is erased already (an `AnyElement`, or a part around
+    /// one), with a layout key and a dispatch node of its own.
     fn into_any(self) -> AnyElement {
-        let Part { key, built, inner } = self;
-        let mut inner = Some(inner);
-        if let Some(any) = (&mut inner as &mut dyn Any).downcast_mut::<Option<AnyElement>>() {
-            let any = any.take().expect("taken once");
-            return timed(key, built, any);
-        }
-        let part = Part {
-            key,
-            built,
-            inner: inner.expect("not taken"),
-        };
-        // What `Element::into_any` does by default.
-        let element = crate::window::with_element_arena(|arena| {
-            arena.alloc(|| crate::element::Drawable::new(part))
-        })
-        .map(|element| element as &mut dyn ElementObject);
-        AnyElement(element)
+        timed(self.key, self.built, self.inner.into_any())
     }
 }
 

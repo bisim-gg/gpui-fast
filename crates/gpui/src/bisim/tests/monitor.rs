@@ -196,6 +196,12 @@ enum Wrap {
     /// `part()` around the element erased first, as `.children(menu)` hands
     /// over an `Option<AnyElement>`.
     PartAny,
+    /// `part()` around `part()` around the element erased first: an area
+    /// whose content is a part of its own.
+    Nested,
+    /// [`Plain`] around `part()` around the element: a part inside a
+    /// delegate of the app's or GPUI Kit's, which draws it as an `Element`.
+    Delegated,
     /// Not transparent, on purpose: a `div` around the element.
     ExtraDiv,
     /// Not transparent, on purpose: [`Plain`] around the element erased.
@@ -207,6 +213,10 @@ fn wrap<E: IntoElement>(how: Wrap, key: &'static str, element: E) -> AnyElement 
         Wrap::Bare => element.into_any_element(),
         Wrap::Part => part(key, || element).into_any_element(),
         Wrap::PartAny => part(key, || element.into_any_element()).into_any_element(),
+        Wrap::Nested => {
+            part(key, || part("nested", || element.into_any_element())).into_any_element()
+        }
+        Wrap::Delegated => Plain(part(key, || element)).into_any_element(),
         Wrap::ExtraDiv => div().child(element).into_any_element(),
         Wrap::Reboxed => Plain(element.into_any_element()).into_any_element(),
     }
@@ -263,8 +273,10 @@ impl Render for Panel {
                     .bg(PALETTE[(self.count + 1) % PALETTE.len()]),
             );
         match self.wrap {
-            Wrap::Part | Wrap::PartAny => wrap(self.wrap, "panel", body),
-            _ => body.into_any_element(),
+            Wrap::Part | Wrap::PartAny | Wrap::Nested | Wrap::Delegated => {
+                wrap(self.wrap, "panel", body)
+            }
+            Wrap::Bare | Wrap::ExtraDiv | Wrap::Reboxed => body.into_any_element(),
         }
     }
 }
@@ -643,10 +655,12 @@ fn first_difference(a: &[Drawn], b: &[Drawn]) -> Option<(usize, String)> {
     })
 }
 
-const WRAPS: [Wrap; 5] = [
+const WRAPS: [Wrap; 7] = [
     Wrap::Bare,
     Wrap::Part,
     Wrap::PartAny,
+    Wrap::Nested,
+    Wrap::Delegated,
     Wrap::ExtraDiv,
     Wrap::Reboxed,
 ];
@@ -663,7 +677,11 @@ fn gate(on: bool) {
             // On, the parts were timed, and only where there are parts.
             for (how, parts) in WRAPS.iter().zip(&parts) {
                 let keys: Vec<&str> = parts.iter().map(|part| part.key).collect();
-                let timed = on && matches!(how, Wrap::Part | Wrap::PartAny);
+                let timed = on
+                    && matches!(
+                        how,
+                        Wrap::Part | Wrap::PartAny | Wrap::Nested | Wrap::Delegated
+                    );
                 assert_eq!(
                     !keys.is_empty(),
                     timed,
@@ -671,6 +689,11 @@ fn gate(on: bool) {
                 );
                 if timed {
                     assert!(keys.contains(&"panel"), "{context}, {how:?}: {keys:?}");
+                    assert_eq!(
+                        keys.contains(&"nested"),
+                        *how == Wrap::Nested,
+                        "{context}, {how:?}: {keys:?}"
+                    );
                     assert!(
                         parts.iter().all(|part| part.time > Duration::ZERO),
                         "{context}, {how:?}: {parts:?}"
@@ -721,7 +744,7 @@ fn gate(on: bool) {
             for (how, wrapped) in WRAPS.iter().zip(&frames).skip(1) {
                 let difference = first_difference(bare, wrapped);
                 match how {
-                    Wrap::Part | Wrap::PartAny => {
+                    Wrap::Part | Wrap::PartAny | Wrap::Nested | Wrap::Delegated => {
                         if let Some((step, what)) = difference {
                             panic!(
                                 "{context}, {how:?}: frame {step} ({:?}) differs from the \
@@ -1489,5 +1512,26 @@ fn a_part_inside_a_deferred_element_counts_its_draw_and_one_around_it_does_not()
             inside,
             "inside: {inside}, {popover:?}"
         );
+    }
+}
+
+/// Erased, a part is its element erased: a parent that looks a child up by
+/// its type finds the element, wrapped once or twice, erased first or not.
+#[test]
+fn an_erased_part_is_found_by_its_element_type() {
+    let _serial = serial();
+    for on in [false, true] {
+        monitor::set_enabled(on);
+        let mut built = part("part", || div().id("child")).into_any_element();
+        assert!(
+            built
+                .downcast_mut::<crate::Stateful<crate::Div>>()
+                .is_some()
+        );
+        let mut erased = part("part", || div().into_any_element()).into_any_element();
+        assert!(erased.downcast_mut::<crate::Div>().is_some());
+        let mut nested =
+            part("outer", || part("inner", || div().into_any_element())).into_any_element();
+        assert!(nested.downcast_mut::<crate::Div>().is_some());
     }
 }
