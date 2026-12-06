@@ -1,12 +1,13 @@
 //! Tests of the performance monitor's core (`bisim::monitor`).
 //!
 //! First the gate everything else rests on: an element wrapped by `part()`
-//! is drawn exactly as the element alone, the monitor on or off. The app
-//! cannot test its own wraps, so the gate covers the shapes it wraps (an
-//! entity view, cached or not and built again on its own, a scrolling `div`
-//! with an id, a `list`, content under `deferred` and `anchored`, a focus
-//! handle with a key context), in both directions, and it is shown to fail
-//! on two wrappers that are not transparent.
+//! is drawn exactly as the element alone, the monitor on, off or turned on
+//! partway. The app cannot test its own wraps, so the gate covers the shapes
+//! it wraps (an entity view, cached or not and built again on its own, a
+//! scrolling `div` with an id and a `list`, each on its scroll layer too, content
+//! under `deferred` and `anchored`, a focus handle with a key context), in
+//! both directions, and it is shown to fail on two wrappers that are not
+//! transparent.
 
 use crate::bisim::monitor::{self, part};
 use crate::{
@@ -233,6 +234,11 @@ enum Shape {
     Scroll,
     /// A `list`: the messages.
     List,
+    /// A `list` in a window with accessibility off, as a window is drawn
+    /// with no screen reader: a list keeps a scroll layer only then (the
+    /// layer holds rows its viewport does not show), so its rows are drawn
+    /// on the layer, as the messages and the channel list are for most.
+    ListWithoutA11y,
     /// `part(deferred(anchored(..)))`: a popover mounted in place.
     DeferredAround,
     /// `deferred(anchored(part(..)))`: the Settings overlay, a picker, the
@@ -242,11 +248,12 @@ enum Shape {
     Focus,
 }
 
-const SHAPES: [Shape; 7] = [
+const SHAPES: [Shape; 8] = [
     Shape::View,
     Shape::CachedView,
     Shape::Scroll,
     Shape::List,
+    Shape::ListWithoutA11y,
     Shape::DeferredAround,
     Shape::DeferredInside,
     Shape::Focus,
@@ -334,7 +341,7 @@ impl Host {
                             .child(format!("row {ix}"))
                     })),
             ),
-            Shape::List => {
+            Shape::List | Shape::ListWithoutA11y => {
                 let rows = list(self.list.clone(), move |ix, _, _| {
                     if ix == 1 {
                         div().child(panel.clone()).into_any_element()
@@ -391,13 +398,19 @@ impl Host {
 
 impl Render for Host {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // An opaque background, as the app's panels have, and a header tall
+        // enough for its line: a scroll layer's tiles are cleared with what
+        // lies under the container, which must be one opaque colour, with
+        // nothing else (the header's glyphs) reaching into it, for the
+        // container to get a layer.
         div()
             .size_full()
+            .bg(PALETTE[0])
             .flex()
             .flex_col()
             .child(
                 div()
-                    .h(px(20.))
+                    .h(px(30.))
                     .bg(PALETTE[self.tick % PALETTE.len()])
                     .child(format!("header {}", self.tick)),
             )
@@ -410,6 +423,9 @@ impl Render for Host {
 #[derive(Debug, PartialEq)]
 struct Drawn {
     scene: Vec<String>,
+    /// What the scene draws with each composited scroll layer's tiles
+    /// replaced by the content they hold, which `scene` does not show.
+    painted: Vec<String>,
     layout_nodes: usize,
     dispatch: Vec<String>,
     a11y: Vec<String>,
@@ -474,6 +490,7 @@ fn drawn(window: &mut Window, keys: usize) -> Drawn {
     };
     Drawn {
         scene: window.describe_rendered_frame(),
+        painted: window.painted_primitives(),
         layout_nodes: window.layout_node_count(),
         dispatch,
         a11y: a11y(window),
@@ -493,21 +510,51 @@ enum Step {
     Panel,
     /// The shape scrolled (a scrolling `div` and a `list`), the host notified.
     Scroll,
+    /// The pointer's wheel over a shape that scrolls, 10 px down, and nothing
+    /// else: a scrolling `div` or a `list` scrolled on the frame before too
+    /// is given a scroll layer, painted into, and on a frame after
+    /// composited. Nothing in the other shapes, whose frames stay as they
+    /// were.
+    Wheel,
     /// A key pressed in the focused element.
     Key,
 }
 
-const STEPS: [Step; 9] = [
+const STEPS: [Step; 13] = [
     Step::First,
     Step::Host,
     Step::Panel,
     Step::Scroll,
+    // The second frame in a row that scrolls: the layer is painted.
+    Step::Wheel,
+    // Only scrolled: the layer is composited, its content not drawn.
+    Step::Wheel,
+    Step::Wheel,
+    // The nested view, inside the layer, built again alone: painted again.
     Step::Panel,
+    Step::Wheel,
     Step::Key,
+    // The view holding the layer built again: painted again (the `div`), or
+    // its shown rows built again over the rows it holds (the `list`).
     Step::Host,
     Step::Panel,
     Step::Host,
 ];
+
+/// When the gate turns the monitor on partway: the frames before it are
+/// drawn with the monitor off, the layer painted among them, and the frames
+/// from it on, the layer composited among them, with the monitor on.
+const TURN_ON_AT: usize = 5;
+
+/// The monitor through the gate's frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Monitor {
+    Off,
+    On,
+    /// Off, then on from the frame [`TURN_ON_AT`], as opening the monitor
+    /// turns it on while the windows are drawn.
+    TurnedOn,
+}
 
 fn draw(cx: &mut TestAppContext, window: WindowHandle<Host>) {
     cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
@@ -524,11 +571,13 @@ fn take(cx: &mut TestAppContext, window: WindowHandle<Host>) -> Drawn {
 }
 
 /// Drives a window of each wrap through the gate's frames, returning what
-/// each drew in each frame, and the parts the monitor timed in each.
+/// each drew in each frame, and the parts the monitor timed in each. The
+/// monitor is turned on before the frame `turn_on_at`, if given.
 fn run(
     shape: Shape,
     direction: LayoutDirection,
     wraps: &[Wrap],
+    turn_on_at: Option<usize>,
 ) -> (Vec<Vec<Drawn>>, Vec<Vec<monitor::PartTime>>) {
     let mut cx = test_context();
     let windows: Vec<WindowHandle<Host>> = wraps
@@ -536,13 +585,17 @@ fn run(
         .map(|&how| {
             cx.add_window(move |window, cx| {
                 window.set_layout_direction(direction);
-                window.set_a11y_active_for_tests(true);
+                window.set_a11y_active_for_tests(shape != Shape::ListWithoutA11y);
                 Host::new(shape, how, cx)
             })
         })
         .collect();
+    let scrolls = matches!(shape, Shape::Scroll | Shape::List | Shape::ListWithoutA11y);
     let mut frames: Vec<Vec<Drawn>> = windows.iter().map(|_| Vec::new()).collect();
-    for step in STEPS {
+    for (ix, step) in STEPS.into_iter().enumerate() {
+        if turn_on_at == Some(ix) {
+            monitor::set_enabled(true);
+        }
         for &window in &windows {
             cx.update_window(window.into(), |_, window, _| window.reset_layout_stats())
                 .unwrap();
@@ -583,6 +636,21 @@ fn run(
                         })
                         .unwrap();
                 }
+                Step::Wheel if scrolls => {
+                    cx.update_window(window.into(), |_, window, cx| {
+                        window.dispatch_event(
+                            crate::PlatformInput::Scroll(crate::ScrollEvent {
+                                position: point(px(30.), px(60.)),
+                                delta: crate::ScrollDelta::Pixels(point(px(0.), px(-10.))),
+                                touch_phase: crate::TouchPhase::Moved,
+                                ..Default::default()
+                            }),
+                            cx,
+                        );
+                    })
+                    .unwrap();
+                }
+                Step::Wheel => {}
                 Step::Key => {
                     cx.simulate_keystrokes(window.into(), "a");
                 }
@@ -626,6 +694,18 @@ fn first_difference(a: &[Drawn], b: &[Drawn]) -> Option<(usize, String)> {
                 a.scene.get(line),
                 b.scene.get(line)
             )
+        } else if a.painted != b.painted {
+            let line = a
+                .painted
+                .iter()
+                .zip(&b.painted)
+                .position(|(a, b)| a != b)
+                .unwrap_or(a.painted.len().min(b.painted.len()));
+            format!(
+                "what was painted, the layers' content in, at line {line}: {:?} against {:?}",
+                a.painted.get(line),
+                b.painted.get(line)
+            )
         } else if a.layout_nodes != b.layout_nodes {
             format!("layout nodes {} against {}", a.layout_nodes, b.layout_nodes)
         } else if a.dispatch != b.dispatch {
@@ -665,19 +745,23 @@ const WRAPS: [Wrap; 7] = [
     Wrap::Reboxed,
 ];
 
-fn gate(on: bool) {
+fn gate(mode: Monitor) {
     let _serial = serial();
-    monitor::set_enabled(on);
     for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
         for shape in SHAPES {
-            let (frames, parts) = run(shape, direction, &WRAPS);
+            // Each run starts afresh: windows of another app may have the
+            // same ids.
+            monitor::forget_for_tests();
+            monitor::set_enabled(mode == Monitor::On);
+            let turn_on_at = (mode == Monitor::TurnedOn).then_some(TURN_ON_AT);
+            let (frames, parts) = run(shape, direction, &WRAPS, turn_on_at);
             let bare = &frames[0];
-            let context = format!("{shape:?}, {direction:?}, monitor on: {on}");
+            let context = format!("{shape:?}, {direction:?}, monitor {mode:?}");
 
             // On, the parts were timed, and only where there are parts.
             for (how, parts) in WRAPS.iter().zip(&parts) {
                 let keys: Vec<&str> = parts.iter().map(|part| part.key).collect();
-                let timed = on
+                let timed = mode != Monitor::Off
                     && matches!(
                         how,
                         Wrap::Part | Wrap::PartAny | Wrap::Nested | Wrap::Delegated
@@ -701,28 +785,33 @@ fn gate(on: bool) {
                 }
             }
 
-            // The gate compares something: the frames draw, the nested view
+            // The gate compares something: the frames draw (with an
+            // accessibility tree where accessibility is on), the nested view
             // is built again alone, the key is heard.
+            let a11y = shape != Shape::ListWithoutA11y;
             assert!(
                 bare.iter()
-                    .all(|frame| !frame.scene.is_empty() && frame.a11y.len() > 1),
+                    .all(|frame| !frame.scene.is_empty() && (!a11y || frame.a11y.len() > 1)),
                 "{context}: a frame drew nothing, or sent no accessibility tree"
             );
             // A view in a deferred draw is not always drawn from last frame
             // when the view around it is built, nor built again alone; one
             // in a list's row is drawn from last frame, but built with the
-            // view that renders the rows.
+            // view that renders the rows; one in a scroll layer's content,
+            // once the layer is painted, is built with the view holding the
+            // container, which paints the layer again.
             let deferred = matches!(shape, Shape::DeferredAround | Shape::DeferredInside);
-            let alone = !deferred && shape != Shape::List;
+            let alone = !deferred && !matches!(shape, Shape::List | Shape::ListWithoutA11y);
+            let mut layered = false;
             for (step, frame) in STEPS.iter().zip(bare) {
                 let stats = &frame.stats;
                 match step {
                     Step::Host => assert!(
-                        stats.views_built >= 1 && (deferred || stats.views_reused >= 1),
+                        stats.views_built >= 1 && (deferred || layered || stats.views_reused >= 1),
                         "{context}: the host was not built around the nested view drawn \
                          from last frame: {stats:?}"
                     ),
-                    Step::Panel if alone => assert_eq!(
+                    Step::Panel if alone && !layered => assert_eq!(
                         stats.views_built, 1,
                         "{context}: the nested view was not built again alone: {stats:?}"
                     ),
@@ -732,12 +821,34 @@ fn gate(on: bool) {
                     ),
                     _ => {}
                 }
+                layered |= stats.layer_frames_repainted > 0;
             }
             if shape == Shape::Focus {
                 assert_eq!(
                     bare.last().unwrap().keys,
                     1,
                     "{context}: the key was not heard"
+                );
+            }
+            // The scrolling `div` and the `list` with accessibility off are
+            // drawn on their scroll layer too: painted into before the frame
+            // the monitor turns on at, composited from it on.
+            if crate::fast::layers::COMPILED
+                && matches!(shape, Shape::Scroll | Shape::ListWithoutA11y)
+            {
+                let (before, after) = bare.split_at(TURN_ON_AT);
+                let painted: u64 = before
+                    .iter()
+                    .map(|frame| frame.stats.layer_frames_repainted)
+                    .sum();
+                let composited: u64 = after
+                    .iter()
+                    .map(|frame| frame.stats.layer_frames_composited)
+                    .sum();
+                assert!(
+                    painted >= 1 && composited >= 1,
+                    "{context}: the layer was painted into on {painted} frames before \
+                     frame {TURN_ON_AT} and composited on {composited} from it on"
                 );
             }
 
@@ -763,7 +874,8 @@ fn gate(on: bool) {
                         };
                         assert!(
                             matches!(&difference, Some((0, what)) if what.starts_with(seen)),
-                            "{context}: the gate does not see {how:?}, which is not                              transparent, by its {seen}: {difference:?}"
+                            "{context}: the gate does not see {how:?}, which is not \
+                             transparent, by its {seen}: {difference:?}"
                         );
                     }
                     Wrap::Bare => unreachable!(),
@@ -776,14 +888,23 @@ fn gate(on: bool) {
 /// The gate, with the monitor off: `part()` draws as the element alone.
 #[test]
 fn a_part_draws_as_its_element_alone_with_the_monitor_off() {
-    gate(false);
+    gate(Monitor::Off);
 }
 
 /// The gate, with the monitor on: `part()` times its element and still
 /// draws as the element alone.
 #[test]
 fn a_part_draws_as_its_element_alone_with_the_monitor_on() {
-    gate(true);
+    gate(Monitor::On);
+}
+
+/// The gate, with the monitor turned on partway: parts erased while it was
+/// off are their elements erased, those built from then on are timed, a
+/// layer painted while it was off is composited while it is on, and each
+/// frame draws as the elements alone.
+#[test]
+fn a_part_draws_as_its_element_alone_as_the_monitor_turns_on() {
+    gate(Monitor::TurnedOn);
 }
 
 /// A window drawing one line of text that changes each frame.
@@ -1405,6 +1526,77 @@ fn a_part_counts_its_own_time_only() {
     }
 }
 
+/// A window whose layout solve is not timed yet (its first frame after the
+/// monitor turned on, a resume after a pause included) times no part, since
+/// the layout solve inside a part could not be taken out of it; from its
+/// next frame its parts are timed with the layout solve taken out.
+#[test]
+fn a_window_times_its_parts_only_once_it_times_its_layout() {
+    let _serial = serial();
+    let mut cx =
+        TestAppContext::with_text_system(Arc::new(SlowShaping(GlyphBoxTextSystem(NoopTextSystem))));
+    let window = cx.add_window(|_, _| Nest {
+        tick: 0,
+        rows: ListState::new(4, ListAlignment::Top, px(0.)),
+    });
+    let next = |cx: &mut TestAppContext| {
+        window
+            .update(cx, |nest, _, cx| {
+                nest.tick += 1;
+                cx.notify();
+            })
+            .unwrap();
+    };
+    let timed_frame = |cx: &mut TestAppContext| {
+        let before = monitor::parts(window.window_id());
+        next(cx);
+        let after = monitor::parts(window.window_id());
+        let frame = *monitor::frames(window.window_id()).last().unwrap();
+        let spent = |key: &str| {
+            let of = |parts: &[monitor::PartTime]| {
+                parts
+                    .iter()
+                    .find(|part| part.key == key)
+                    .map_or(Duration::ZERO, |part| part.time)
+            };
+            of(&after) - of(&before)
+        };
+        let (outer, inner) = (spent("outer"), spent("inner"));
+        assert!(frame.layout >= Duration::from_millis(4), "{frame:?}");
+        assert!(inner >= Duration::from_millis(4), "inner {inner:?}");
+        assert!(
+            outer + inner + frame.layout <= frame.work(),
+            "outer {outer:?} and inner {inner:?} with the layout {:?} come to more than \
+             the frame's work {:?}",
+            frame.layout,
+            frame.work()
+        );
+    };
+    let untimed = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, _| {
+            !window.layout_engine.as_ref().unwrap().retention.timed
+        })
+        .unwrap()
+    };
+
+    assert!(untimed(&mut cx));
+    monitor::set_enabled(true);
+    next(&mut cx);
+    assert!(monitor::parts(window.window_id()).is_empty());
+    timed_frame(&mut cx);
+
+    // Paused, the window draws and turns its timing off; resumed, its next
+    // frame turns it on again and counts to no part.
+    monitor::set_enabled(false);
+    next(&mut cx);
+    assert!(untimed(&mut cx));
+    monitor::set_enabled(true);
+    next(&mut cx);
+    assert!(monitor::parts(window.window_id()).is_empty());
+    assert!(!untimed(&mut cx));
+    timed_frame(&mut cx);
+}
+
 /// A view around a part, put in its parent inside another part.
 struct Leaf {
     count: usize,
@@ -1499,10 +1691,14 @@ fn a_part_inside_a_deferred_element_counts_its_draw_and_one_around_it_does_not()
     let mut cx = test_context();
     monitor::set_enabled(true);
     for inside in [false, true] {
+        // Its first frame turns its timing on and counts to no part; the two
+        // after it spend 2 ms each in the popover's content.
         let window = cx.add_window(move |_, _| Popover { inside });
-        cx.update_window(window.into(), |_, window, _| window.refresh())
-            .unwrap();
-        cx.run_until_parked();
+        for _ in 0..2 {
+            cx.update_window(window.into(), |_, window, _| window.refresh())
+                .unwrap();
+            cx.run_until_parked();
+        }
         let popover = monitor::parts(window.window_id())
             .iter()
             .find(|part| part.key == "popover")
@@ -1533,5 +1729,28 @@ fn an_erased_part_is_found_by_its_element_type() {
         let mut nested =
             part("outer", || part("inner", || div().into_any_element())).into_any_element();
         assert!(nested.downcast_mut::<crate::Div>().is_some());
+    }
+}
+
+/// Off, an erased part is its element erased and nothing more: around an
+/// element erased first, it is the same allocation, where on it takes a slot
+/// of its own in the element arena to be timed in.
+#[test]
+fn off_an_erased_part_takes_nothing_more_than_its_element() {
+    let _serial = serial();
+    let address = |any: &AnyElement| {
+        std::ptr::from_ref::<dyn crate::element::ElementObject>(&*any.0).cast::<()>()
+    };
+    for on in [false, true] {
+        monitor::set_enabled(on);
+        let element = div().into_any_element();
+        let alone = address(&element);
+        let wrapped = part("part", || element).into_any_element();
+        assert_eq!(address(&wrapped) == alone, !on, "monitor on: {on}");
+
+        let element = div().into_any_element();
+        let alone = address(&element);
+        let nested = part("outer", || part("inner", || element)).into_any_element();
+        assert_eq!(address(&nested) == alone, !on, "monitor on: {on}");
     }
 }

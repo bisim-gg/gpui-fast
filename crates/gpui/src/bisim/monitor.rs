@@ -1,20 +1,21 @@
 //! The performance monitor's core: what each window's frames cost, and what
 //! each part of an app costs in them, for an app's own monitor window to show.
 //!
-//! Off, nothing is kept and nothing is timed: each hook costs one or two
-//! relaxed loads of [`ON`] and [`PENDING_OFF`], and [`part`] one load as it
-//! builds and one per phase, besides the slot in the frame's element arena
-//! it takes on and off alike, so that it is drawn the same either way.
-//! [`set_enabled`] creates a recorder on the thread that calls it (the
-//! main thread, where every window draws) and drops it again; everything the
-//! monitor keeps lives in it:
+//! Off, nothing is kept, nothing is timed and nothing allocates: each hook
+//! costs one or two relaxed loads of [`ON`] and [`PENDING_OFF`], and [`part`]
+//! one load as it builds and one as it is erased, where it is its element
+//! erased and nothing more (one per phase instead when a delegate draws it
+//! as an `Element`). [`set_enabled`] creates a recorder on the thread that
+//! calls it (the main thread, where every window draws) and drops it again;
+//! everything the monitor keeps lives in it:
 //! - for each window, its last [`FRAMES`] frames ([`frames`]), diffed from the
 //!   counters the window keeps anyway ([`counters`]) as each frame ends
 //!   (`frame_drawn`, a hook at the end of `Window::draw`), and the time each
 //!   present took (`present_timer`, a guard around the window's present);
 //! - for each window, the time each part of the app took ([`parts`]): its own
 //!   time, the time of the parts inside it and of the layout solve taken
-//!   out (see [`part`]);
+//!   out (see [`part`]), from the window's first frame that times its
+//!   layout solve;
 //! - for each window, the last numbers its renderer published about the GPU
 //!   ([`publish_gpu`], [`gpu`]).
 //!
@@ -67,9 +68,10 @@ thread_local! {
 /// thread.
 ///
 /// On, each window starts keeping its frames at its next frame, and times
-/// its layout and text shaping from the frame after. Off, everything kept is
-/// dropped at once, and each window the monitor turned timing on in turns it
-/// off at its next frame.
+/// its layout, its text shaping and its parts from the frame after (from its
+/// next frame if it timed them already). Off, everything kept is dropped at
+/// once, and each window the monitor turned timing on in turns it off at its
+/// next frame.
 pub fn set_enabled(on: bool) {
     if on {
         RECORDER.with_borrow_mut(|recorder| {
@@ -174,6 +176,16 @@ pub fn layout_clock(window: &Window) -> Duration {
         .map_or(Duration::ZERO, |engine| {
             engine.retention.stats.compute_layout_time
         })
+}
+
+/// Whether a window times its layout solve, so that [`layout_clock`] runs.
+/// The engine is away only during a solve, inside which no element is drawn,
+/// and reads then as not timed.
+fn layout_timed(window: &Window) -> bool {
+    window
+        .layout_engine
+        .as_ref()
+        .is_some_and(|engine| engine.retention.timed)
 }
 
 /// One frame of a window, as the monitor kept it.
@@ -662,8 +674,12 @@ fn close(depth: usize, layout_now: Option<Duration>) -> Option<Duration> {
 }
 
 /// Runs `f`, the phase of a part named `key` in `window`, timing it while
-/// the monitor is on and counting its time, with the time its element took to
-/// build (`built`), to the part.
+/// the monitor is on and the window times its layout solve, and counting its
+/// time, with the time its element took to build (`built`), to the part.
+///
+/// A window whose layout solve is not timed yet (its first frame after the
+/// monitor turned on) times no part: the layout solve inside a part could not
+/// be taken out of it.
 #[inline]
 fn timed_phase<R>(
     key: &'static str,
@@ -671,7 +687,7 @@ fn timed_phase<R>(
     window: &mut Window,
     f: impl FnOnce(&mut Window) -> R,
 ) -> R {
-    if !ON.load(Ordering::Relaxed) {
+    if !ON.load(Ordering::Relaxed) || !layout_timed(window) {
         return f(window);
     }
     let Some(depth) = open(Some(layout_clock(window))) else {
@@ -694,15 +710,18 @@ fn timed_phase<R>(
 /// times while it is on: building it here, and its layout request, prepaint
 /// and paint wherever they run. Its own time is counted to `key` in the
 /// window it is drawn in ([`parts`]): the parts inside it and the layout solve
-/// are taken out, and counted to themselves and to the layout.
+/// are taken out, and counted to themselves and to the layout. A window times
+/// its parts only while it times its layout solve, which the monitor turns on
+/// as the window's first frame after it ends: that frame counts to no part.
 ///
 /// The element is drawn exactly as it would be alone, the monitor on or off:
 /// the same layout nodes and keys, element ids, dispatch nodes, accessibility
 /// nodes and scene, and the same views drawn from last frame. Erased, a part
 /// is its element erased as it would be alone, timed inside the element's
 /// own draw (so a parent that looks a child up by its type still finds the
-/// element); held by a delegate that draws it as an `Element`, it forwards
-/// every method of `Element` to its element.
+/// element), and erased while the monitor is off, the element erased and
+/// nothing more; held by a delegate that draws it as an `Element`, it
+/// forwards every method of `Element` to its element.
 ///
 /// What it does not see: a view inside it built again on its own (a view
 /// notified alone is drawn again without the view around it), which counts
@@ -811,7 +830,14 @@ impl<E: Element> Element for Part<E> {
     /// draw of its own, and the element inside it in a second one wherever
     /// the element is erased already (an `AnyElement`, or a part around
     /// one), with a layout key and a dispatch node of its own.
+    ///
+    /// Off, and built while off, it is the element erased and nothing more:
+    /// it takes no slot in the frame's element arena, and goes untimed if the
+    /// monitor turns on before it is drawn.
     fn into_any(self) -> AnyElement {
+        if !ON.load(Ordering::Relaxed) && self.built.is_zero() {
+            return self.inner.into_any();
+        }
         timed(self.key, self.built, self.inner.into_any())
     }
 }
