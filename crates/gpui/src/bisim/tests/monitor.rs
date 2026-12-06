@@ -534,8 +534,7 @@ const STEPS: [Step; 13] = [
     Step::Panel,
     Step::Wheel,
     Step::Key,
-    // The view holding the layer built again: painted again (the `div`), or
-    // its shown rows built again over the rows it holds (the `list`).
+    // The view holding the layer built again: the layer painted again.
     Step::Host,
     Step::Panel,
     Step::Host,
