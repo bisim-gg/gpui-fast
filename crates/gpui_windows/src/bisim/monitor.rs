@@ -36,6 +36,14 @@
 //! tiles and their pool, glass's textures, the swap chain's buffers and the
 //! depth buffer.
 //!
+//! **The present call.** The swap chain's present is read on the clock and
+//! in the main thread's cycles (`QueryThreadCycleTime`) right before and
+//! right after it ([`Mark`]), and both go out raw with the report: the
+//! cycles are the runtime's and the driver's work inside the call, the rest
+//! of its time the main thread not running, most often waiting for the GPU,
+//! which only an app that knows the time stamp counter's rate can tell
+//! apart.
+//!
 //! **Off.** A mark costs one relaxed load and a present two; no query, ring
 //! or clock read exists. The first present after the monitor turns off
 //! drops the ring, every query with it, and ends the open frame.
@@ -43,10 +51,10 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui::bisim_monitor::{GpuMemory, GpuPasses, GpuReport};
+use gpui::bisim_monitor::{GpuMemory, GpuPasses, GpuReport, PresentCall};
 use gpui::{PrimitiveBatch, Scene};
 use parking_lot::Mutex;
-use windows::Win32::Foundation::{S_FALSE, S_OK};
+use windows::Win32::Foundation::{HANDLE, S_FALSE, S_OK};
 use windows::Win32::Graphics::{
     Direct3D11::{
         D3D11_ASYNC_GETDATA_DONOTFLUSH, D3D11_QUERY, D3D11_QUERY_DATA_TIMESTAMP_DISJOINT,
@@ -59,7 +67,8 @@ use windows::Win32::Graphics::{
         IDXGIAdapter1,
     },
 };
-use windows_core::Interface;
+use windows::Win32::System::Threading::GetCurrentThread;
+use windows_core::{BOOL, Interface};
 
 use crate::directx_renderer::DirectXResources;
 use crate::fast::frame::{FrameState, Target};
@@ -703,10 +712,11 @@ pub(crate) fn note(target: &Target<'_>, timer: &mut GpuTimer, kind: Kind) {
 
 /// `DirectXRenderer::present`'s hook, before the swap chain presents: ends
 /// the frame, reads the one three frames back and counts the memory when
-/// due, and reports it all once the present returns, with the time the
-/// present took ([`Presenting`]), which the window's present timer takes.
-/// Off, two relaxed loads, and the first present after the monitor turns off
-/// drops every query.
+/// due, and reports it all once the present returns, with the swap chain's
+/// present call, its time on the clock and the main thread's cycles in it
+/// ([`Presenting`]), which the window's present timer takes. Off, two relaxed
+/// loads, and the first present after the monitor turns off drops every
+/// query.
 #[inline]
 pub(crate) fn presenting(renderer: &mut DirectXRenderer) -> Presenting {
     if !on() {
@@ -716,7 +726,7 @@ pub(crate) fn presenting(renderer: &mut DirectXRenderer) -> Presenting {
     Presenting(presented(renderer))
 }
 
-fn presented(renderer: &mut DirectXRenderer) -> Option<(usize, GpuReport, Instant)> {
+fn presented(renderer: &mut DirectXRenderer) -> Option<(usize, GpuReport, Mark)> {
     let key = gpui::bisim_monitor::atlas_key(&renderer.atlas);
     let DirectXRenderer {
         devices,
@@ -745,22 +755,88 @@ fn presented(renderer: &mut DirectXRenderer) -> Option<(usize, GpuReport, Instan
             )
         },
     );
-    Some((key, report, Instant::now()))
+    // Last, right before the swap chain presents.
+    Some((key, report, Mark::before()))
 }
 
 /// The report of a present, made before it and published after it with
-/// the time it took. See [`presenting`].
+/// the swap chain's present call. See [`presenting`].
 #[must_use]
-pub(crate) struct Presenting(Option<(usize, GpuReport, Instant)>);
+pub(crate) struct Presenting(Option<(usize, GpuReport, Mark)>);
 
 impl Drop for Presenting {
     fn drop(&mut self) {
-        let Some((key, mut report, started_at)) = self.0.take() else {
+        let Some((key, mut report, before)) = self.0.take() else {
             return;
         };
-        report.present_wait = started_at.elapsed();
+        report.present_call = call_between(before, Mark::after());
         gpui::bisim_monitor::publish_gpu(key, report);
     }
+}
+
+/// The clock and the main thread's cycles, read together on one side of the
+/// swap chain's present call.
+///
+/// The present call blocks only while frames are queued (the swap chain is
+/// flip sequential with no frame latency object): otherwise its time is the
+/// runtime's and the driver's work on the main thread, flushing and
+/// submitting the frame, the kernel's part included. Its time alone would
+/// call that work waiting; the thread's cycles inside it are the work, and
+/// the app, which knows the time stamp counter's rate, takes them out of the
+/// time to leave the wait.
+#[derive(Clone, Copy, Debug)]
+struct Mark {
+    at: Instant,
+    cycles: Option<u64>,
+}
+
+impl Mark {
+    /// Before the call: the clock, then the cycles.
+    fn before() -> Mark {
+        let at = Instant::now();
+        Mark {
+            at,
+            cycles: thread_cycles(),
+        }
+    }
+
+    /// After the call: the cycles, then the clock. With [`Mark::before`],
+    /// the clock's stretch holds the cycles' whole, so the cycles never
+    /// count more than the time does.
+    fn after() -> Mark {
+        let cycles = thread_cycles();
+        Mark {
+            at: Instant::now(),
+            cycles,
+        }
+    }
+}
+
+/// The present call between two marks: its time on the clock and the
+/// thread's cycles in it, raw; `None` when either reading of the cycles
+/// failed, or they went back, so no call is reported as all waiting.
+fn call_between(before: Mark, after: Mark) -> Option<PresentCall> {
+    Some(PresentCall {
+        time: after.at.saturating_duration_since(before.at),
+        cycles: after.cycles?.checked_sub(before.cycles?)?,
+    })
+}
+
+/// The calling thread's cycles so far (`QueryThreadCycleTime`): time stamp
+/// counter ticks while it ran, the kernel's part and the interrupts it took
+/// included; `None` where Windows does not give them.
+fn thread_cycles() -> Option<u64> {
+    let mut cycles = 0;
+    unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) }
+        .as_bool()
+        .then_some(cycles)
+}
+
+// `QueryThreadCycleTime` is in the `windows` crate's
+// `Win32_System_WindowsProgramming`, which this crate does not enable.
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn QueryThreadCycleTime(thread: HANDLE, cycles: *mut u64) -> BOOL;
 }
 
 /// The GPU memory a renderer holds, by owner, with its window's surfaces

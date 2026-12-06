@@ -1263,7 +1263,10 @@ fn report(micros: u64, dropped: u64, text_bytes: Option<u64>) -> monitor::GpuRep
         frame: Some(gpu_frame(micros)),
         late: None,
         dropped,
-        present_wait: Duration::from_micros(10),
+        present_call: Some(monitor::PresentCall {
+            time: Duration::from_micros(10),
+            cycles: 20_000,
+        }),
         memory: text_bytes.map(|text| monitor::GpuMemory {
             text,
             ..Default::default()
@@ -1416,13 +1419,14 @@ fn a_renderer_on_another_adapter_starts_its_frames_again() {
     assert_eq!((sample.frames, sample.dropped), (2, 2));
 }
 
-/// The time a present waited in the swap chain's present is the one the
-/// window's renderer reported inside it: added to the window's presents and
-/// given to the frame drawn before it, within the present's own time. A
-/// present with no report waited for nothing known, and a report published
-/// outside a window's present is no present's.
+/// A present's call to the swap chain is the one the window's renderer
+/// reported inside it, its time on the clock and the main thread's cycles in
+/// it: added to the window's presents and given to the frame drawn before it,
+/// its time within the present's own and its cycles raw. A present with no
+/// report has no call known (it stays in the present's time alone), and a
+/// report published outside a window's present is no present's.
 #[test]
-fn a_presents_wait_is_the_one_its_renderer_reported_inside_it() {
+fn a_presents_call_is_the_one_its_renderer_reported_inside_it() {
     let _serial = serial();
     let mut cx = test_context();
     let window = cx.add_window(|_, _| Line { tick: 0 });
@@ -1432,8 +1436,12 @@ fn a_presents_wait_is_the_one_its_renderer_reported_inside_it() {
             monitor::atlas_key(&window.sprite_atlas)
         })
         .unwrap();
-    let waited = |micros: u64| monitor::GpuReport {
-        present_wait: Duration::from_micros(micros),
+    let call = |micros: u64, cycles: u64| monitor::PresentCall {
+        time: Duration::from_micros(micros),
+        cycles,
+    };
+    let called = |micros: u64, cycles: u64| monitor::GpuReport {
+        present_call: Some(call(micros, cycles)),
         ..report(0, 0, None)
     };
     monitor::set_enabled(true);
@@ -1443,32 +1451,64 @@ fn a_presents_wait_is_the_one_its_renderer_reported_inside_it() {
     // The renderer's report comes inside the window's present.
     let timer = monitor::present_timer(id);
     spin(Duration::from_micros(200));
-    monitor::publish_gpu(key, waited(150));
+    monitor::publish_gpu(key, called(150, 300_000));
     drop(timer);
     let presents = monitor::presents(id);
     assert_eq!(presents.count, 1);
-    assert_eq!(presents.wait, Duration::from_micros(150));
-    assert!(presents.time >= presents.wait);
+    assert_eq!(presents.call, call(150, 300_000));
+    assert!(presents.time >= presents.call.time);
     let frame = *monitor::frames(id).last().unwrap();
     assert_eq!(frame.present, Some(presents.time));
-    assert_eq!(frame.present_wait, Some(Duration::from_micros(150)));
+    assert_eq!(frame.present_call, Some(call(150, 300_000)));
 
     // A report outside a present, then a present with none.
-    monitor::publish_gpu(key, waited(900));
+    monitor::publish_gpu(key, called(900, 1));
     redraw(&mut cx, window);
     drop(monitor::present_timer(id));
     let presents = monitor::presents(id);
     assert_eq!(presents.count, 2);
-    assert_eq!(presents.wait, Duration::from_micros(150));
-    assert_eq!(monitor::frames(id).last().unwrap().present_wait, None);
+    assert_eq!(presents.call, call(150, 300_000));
+    assert_eq!(monitor::frames(id).last().unwrap().present_call, None);
 
-    // Never more than the present itself took.
+    // A renderer that could not read the cycles reports no call: the
+    // present counts, its call is in its time alone.
     redraw(&mut cx, window);
     let timer = monitor::present_timer(id);
-    monitor::publish_gpu(key, waited(1_000_000));
+    monitor::publish_gpu(
+        key,
+        monitor::GpuReport {
+            present_call: None,
+            ..report(0, 0, None)
+        },
+    );
+    drop(timer);
+    let presents = monitor::presents(id);
+    assert_eq!(presents.count, 3);
+    assert_eq!(presents.call, call(150, 300_000));
+    assert_eq!(monitor::frames(id).last().unwrap().present_call, None);
+
+    // Calls add up, the time never more than the present itself took, the
+    // cycles as reported.
+    redraw(&mut cx, window);
+    let timer = monitor::present_timer(id);
+    monitor::publish_gpu(key, called(1_000_000, 7));
     drop(timer);
     let frame = *monitor::frames(id).last().unwrap();
-    assert_eq!(frame.present_wait, frame.present);
+    let present = frame.present.unwrap();
+    assert_eq!(
+        frame.present_call,
+        Some(monitor::PresentCall {
+            time: present,
+            cycles: 7
+        })
+    );
+    let presents = monitor::presents(id);
+    assert_eq!(presents.call.time, Duration::from_micros(150) + present);
+    assert_eq!(presents.call.cycles, 300_007);
+    // A sum of cycles stops at the most a count holds.
+    let mut full = call(1, u64::MAX);
+    full.add(call(2, 5));
+    assert_eq!(full, call(3, u64::MAX));
 }
 
 /// The glass passes and every pass add up.

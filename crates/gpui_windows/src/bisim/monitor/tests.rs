@@ -14,7 +14,7 @@ use std::slice;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use gpui::bisim_monitor::{GpuPasses, GpuReport};
+use gpui::bisim_monitor::{GpuPasses, GpuReport, PresentCall};
 use gpui::{
     AtlasKey, AtlasTile, Bounds, ContentMask, Corners, DevicePixels, FontId, Glass, GlyphId, Hsla,
     ImageId, LayerFrame, LayerKey, MonochromeSprite, PlatformAtlas, PolychromeSprite, Quad,
@@ -44,7 +44,7 @@ use windows::Win32::{
 };
 use windows_core::{BOOL, Interface};
 
-use super::{GpuTimer, Kind, OPEN, OPEN_SERIAL, Read, STAMPS, passes};
+use super::{GpuTimer, Kind, Mark, OPEN, OPEN_SERIAL, Read, STAMPS, call_between, passes};
 use crate::DirectXAtlas;
 use crate::directx_renderer::{
     DirectXGlobalElements, DirectXRenderPipelines, GlobalParams, RENDER_TARGET_FORMAT,
@@ -665,6 +665,72 @@ fn a_disjoint_frame_is_dropped() {
         passes(clock(1_000, false), &kinds, back),
         Read::Failed
     ));
+}
+
+/// The present guard's call is its two marks' difference, raw: the time on
+/// the clock and the thread's cycles between them. A call whose cycles
+/// could not be read on either side, or went back, is no call (never one
+/// all waiting); a clock that went back reads as no time.
+#[test]
+fn a_present_call_is_the_clock_and_the_cycles_between_its_marks() {
+    let start = Instant::now();
+    let mark = |micros: u64, cycles: Option<u64>| Mark {
+        at: start + Duration::from_micros(micros),
+        cycles,
+    };
+    let call = |micros: u64, cycles: u64| PresentCall {
+        time: Duration::from_micros(micros),
+        cycles,
+    };
+    // 2 ms, of which the thread ran 6 000 cycles.
+    assert_eq!(
+        call_between(mark(100, Some(1_000)), mark(2_100, Some(7_000))),
+        Some(call(2_000, 6_000))
+    );
+    // A call that ran all the way through, or not at all: as read.
+    assert_eq!(
+        call_between(mark(0, Some(5)), mark(10, Some(5))),
+        Some(call(10, 0))
+    );
+    assert_eq!(call_between(mark(0, None), mark(10, Some(5))), None);
+    assert_eq!(call_between(mark(0, Some(5)), mark(10, None)), None);
+    assert_eq!(call_between(mark(0, Some(9)), mark(10, Some(5))), None);
+    assert_eq!(
+        call_between(mark(10, Some(5)), mark(0, Some(9))),
+        Some(call(0, 4))
+    );
+}
+
+/// The guard's marks read the thread's cycles as it runs, the running slice
+/// included: a thread spinning between them counts cycles for nearly all the
+/// time between them, and never more than the time stamp counter moved
+/// around them, since the clock's stretch holds the cycles'.
+#[test]
+fn the_present_guards_marks_count_the_threads_cycles_while_it_runs() {
+    let spin = Duration::from_millis(5);
+    #[cfg(target_arch = "x86_64")]
+    let tsc_before = unsafe { core::arch::x86_64::_rdtsc() };
+    let before = Mark::before();
+    let started_at = Instant::now();
+    while started_at.elapsed() < spin {
+        std::hint::spin_loop();
+    }
+    let after = Mark::after();
+    #[cfg(target_arch = "x86_64")]
+    let tsc_after = unsafe { core::arch::x86_64::_rdtsc() };
+    let call = call_between(before, after).expect("the thread's cycles");
+    assert!(call.time >= spin, "{call:?}");
+    // At any rate a time stamp counter runs at (well over 100 MHz), 5 ms
+    // spinning is more than 100 000 cycles.
+    assert!(call.cycles > 100_000, "{call:?}");
+    #[cfg(target_arch = "x86_64")]
+    {
+        let ticks = tsc_after - tsc_before;
+        assert!(call.cycles <= ticks, "{call:?} in {ticks} ticks");
+        // Spinning, the thread ran for most of it; tests run side by side,
+        // so a quarter at least.
+        assert!(call.cycles >= ticks / 4, "{call:?} in {ticks} ticks");
+    }
 }
 
 /// The open frame is known by the address of its renderer's atlas, which is

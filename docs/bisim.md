@@ -274,8 +274,10 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
   listed above.
 - The performance monitor's core (`bisim::monitor`), exported as the module
   `gpui::bisim_monitor`: `set_enabled`, `enabled`, `counters` (`Counters`),
-  `layout_clock`, `frames` (`Frame`, with `present_wait`, `FRAMES`),
-  `presents` (`Presents`, with `wait`), `part` (`Part`), `parts`
+  `layout_clock`, `frames` (`Frame`, with `present_call`, `FRAMES`),
+  `presents` (`Presents`, with `call`), `PresentCall` (the swap chain's
+  present call raw: `time` on the clock and the main thread's `cycles` in
+  it, with `add`), `part` (`Part`), `parts`
   (`PartTime`), `gpu` (`GpuSample`, its `memory` an `Option` until counted;
   `GpuMemory` with `total`), `gpu_frames` (`GpuPasses`, with `glass` and
   `total`) and
@@ -337,11 +339,11 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui_windows/src/system_settings.rs` | `WindowsSystemSettings::update` reads the wheel settings again when `bisim::wheel_settings::changed` says so (a guard in place of upstream's arm), which matches the SET actions only | `WM_SETTINGCHANGE` carries the SET action of a change (`SPI_SETWHEELSCROLLLINES`, `SPI_SETWHEELSCROLLCHARS`), not the GET ones upstream matched, so a new number of lines a notch scrolls was read only when the app started again |
 | `crates/gpui/src/fast/layers/hover_freeze.rs` | `frozen` also holds while `bisim::smooth_scroll::holds_hover` says a glide runs in the window (one more operand in its condition) | hover held still under a still pointer for as long as a glide moves rows under it, not 100 ms after its last notch |
 | `crates/gpui/src/gpui.rs`, performance monitor | `pub use bisim::monitor as bisim_monitor;` | public API |
-| `crates/gpui/src/window.rs`, performance monitor | `Window::draw` calls `bisim::monitor::frame_drawn` after `self.needs_present.set(true)`; `Window::present` holds the guard `bisim::monitor::present_timer` from just before `fast::composition::present` | the monitor keeps each frame as it ends, and times each present with the wait its renderer reports inside it |
+| `crates/gpui/src/window.rs`, performance monitor | `Window::draw` calls `bisim::monitor::frame_drawn` after `self.needs_present.set(true)`; `Window::present` holds the guard `bisim::monitor::present_timer` from just before `fast::composition::present` | the monitor keeps each frame as it ends, and times each present with the swap chain's present call its renderer reports inside it |
 | `crates/gpui/src/fast/stats.rs` | `FramePhaseTimes`' `build`, `prepaint` and `paint` are `pub(crate)` | the monitor reads a frame's phases without `test-support`, where `Window::layout_stats` is not compiled |
 | `crates/gpui/src/fast/text.rs`, performance monitor | `LineShaping`'s `lines_shaped`, `shape_nanos` and `shape_timed` are `pub(crate)` | the monitor reads the lines shaped and their time, and turns that timing on and off |
 | `crates/gpui_windows/src/fast/frame.rs`, performance monitor | `FrameState::bisim_monitor` (`bisim::monitor::GpuTimer`, empty until the monitor is on); the first line of `draw_scene_masked`'s batch loop is `bisim::monitor::mark` | each batch's kind of work, timed on the GPU while the monitor is on |
-| `crates/gpui_windows/src/directx_renderer.rs` | `present` holds the guard `bisim::monitor::presenting` from its first line | ends the frame's GPU timing, reads the frame three back (one not finished then is read as the next frame begins), counts the GPU memory when due, and reports it after the swap chain's present with the time that took |
+| `crates/gpui_windows/src/directx_renderer.rs` | `present` holds the guard `bisim::monitor::presenting` from its first line | ends the frame's GPU timing, reads the frame three back (one not finished then is read as the next frame begins), counts the GPU memory when due, and reports it after the swap chain's present with that call's time and the main thread's cycles in it |
 | `crates/gpui_windows/src/directx_atlas.rs` | `DirectXAtlasTextures`' three texture lists, `DirectXAtlasTexture`, and its `bytes_per_pixel` and `allocator` are `pub(crate)` | the monitor counts the atlas's texture bytes |
 | `crates/gpui_windows/src/fast/layers/tile_cache.rs` | `TileCache`'s `tiles` and `pool`, `Tile` and its `texture`, `TileTexture::size` and `tile_bytes` are `pub(crate)` | the monitor counts the scroll layers' tile bytes |
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
@@ -454,9 +456,10 @@ dependency takes the workspace's features, which already include
 - `directx_renderer.rs`, `present`: `bisim::monitor::presenting`'s guard
   must be taken before the swap chain presents (it ends the frame's
   timestamps, which the present then hands to the GPU) and held across it,
-  inside `Window::present` (its report hands the wait to `present_timer`'s
-  guard). If upstream presents from somewhere else, the frame must be ended
-  there.
+  inside `Window::present` (its report hands the present call to
+  `present_timer`'s guard). If upstream presents from somewhere else, the
+  frame must be ended there, and the guard's marks must stay right before
+  and right after the swap chain's present.
 
 ## GPUI Kit
 
@@ -1347,21 +1350,28 @@ part of the app takes in them, and the GPU's numbers, which
 - **Frames** (`frames`): `frame_drawn`, a hook at the end of `Window::draw`,
   diffs the window's counters into a ring of its last 240 frames (`FRAMES`):
   build, prepaint, paint, the layout solve, shaping, the present that
-  followed and the time it waited, views built and reused, nodes created and
-  reused, measurements and lines shaped. The first frame after the monitor
-  turned on only starts the count. A counter smaller than at the last frame
-  was reset (a test's `Window::reset_layout_stats`) and counts from zero.
+  followed and the swap chain's present call in it, views built and
+  reused, nodes created and reused, measurements and lines shaped. The
+  first frame after the monitor turned on only starts the count. A counter
+  smaller than at the last frame was reset (a test's
+  `Window::reset_layout_stats`) and counts from zero.
 - **Presents** (`presents`): a guard around `fast::composition::present`
   times each present on the clock, encoding the scene and handing it to the
-  GPU and the time the swap chain's present waited (`Presents::wait`, the
-  main thread waiting for the GPU, not working), and gives both to the frame
-  drawn before it (`Frame::present`, `Frame::present_wait`); a present with
-  no frame before it (an animation) counts on its own. The wait is the one
-  the window's renderer reports inside the present (`GpuReport::present_wait`,
+  GPU, the swap chain's present call included, and keeps that call apart,
+  raw (`Presents::call`, a `PresentCall`: its time on the clock and the main
+  thread's cycles in it, summed), and gives both to the frame drawn before
+  it (`Frame::present`, `Frame::present_call`); a present with no frame
+  before it (an animation) counts on its own. The call is the one the
+  window's renderer reports inside the present (`GpuReport::present_call`,
   handed over in the recorder from `publish_gpu` to the guard as it ends,
-  held within the present's time): a present with no report has none, and a
-  report published outside a window's present is no present's (the guard
-  clears it as it starts).
+  its time held within the present's, its cycles as read): a present with
+  no report, or a report that could not read the cycles, has none and is in
+  `Presents::time` alone, and a report published outside a window's present
+  is no present's (the guard clears it as it starts). The monitor does not
+  turn cycles into time: they count at the time stamp counter's rate, which
+  the app measures; the call's time less its cycles at that rate is the
+  main thread waiting for the GPU, the rest the runtime's and the driver's
+  work (see [The GPU](#the-gpu)).
 - **The timing switches.** The layout solve and shaping are timed only in a
   window whose `LayoutRetention::timed` and `LineShaping::shape_timed` are
   on. A window being updated cannot be reached from another window's
@@ -1405,8 +1415,8 @@ part of the app takes in them, and the GPU's numbers, which
   `A11yDisabled`, say) draws it through.
 - **GPU** (`publish_gpu`, `gpu`, `gpu_frames`): a renderer reports at each
   present (`GpuReport`: a frame read on the GPU if one was, and one read
-  late, frames dropped since the last report, the time the present waited,
-  the memory when it counted it, the adapter) under the address of the
+  late, frames dropped since the last report, the swap chain's present
+  call, the memory when it counted it, the adapter) under the address of the
   window's sprite atlas (`atlas_key`). The recorder adds the reports up per
   window: `gpu` gives the totals (frames read and dropped, the passes summed
   by kind) with the last memory (`None` until a report brings a count, so a
@@ -1503,10 +1513,29 @@ reports both at each present, while the monitor is on.
 - **Reports.** `presenting`, a guard taken on the first line of
   `DirectXRenderer::present`, ends the frame, reads the one three back and
   counts the memory when due, before the swap chain presents; once the
-  present returns it publishes the report (`publish_gpu`) with the time the
-  swap chain's present took (`GpuReport::present_wait`, the base swap
-  chain's present only, the reads and the census left out), which the
-  window's present timer takes (`Presents::wait`).
+  present returns it publishes the report (`publish_gpu`) with the swap
+  chain's present call (`GpuReport::present_call`, the base swap chain's
+  present only, the reads and the census left out), which the window's
+  present timer takes (`Presents::call`).
+- **The present call** (`PresentCall`). The swap chain is flip sequential
+  with no frame latency object, so its present blocks only while frames are
+  queued (three, DXGI's default); otherwise its time is the runtime's and
+  the driver's own work on the main thread, flushing and submitting the
+  frame, the kernel's part included. Its time alone, once reported as the
+  present's wait, called that work waiting, and Presenting read low on the
+  processor. So the guard reads the clock and the main thread's cycles
+  (`QueryThreadCycleTime` on the current thread, declared in the guard's
+  file with a kernel32 extern block: it is in the `windows` crate's
+  `Win32_System_WindowsProgramming`, which gpui_windows does not enable)
+  right before and right after the call: the clock then the cycles before
+  it, the cycles then the clock after it, so the clock's stretch holds the
+  cycles' whole. Both go out raw; a failed reading of the cycles on either
+  side, or cycles that went back, report no call. The cycles are time stamp
+  counter ticks while the thread ran: the app, which measures that rate,
+  takes them out of the call's time, and what is left is the wait. A thread
+  spinning between two marks counts cycles for most of the counter's ticks
+  around them, and never more (`the_present_guards_marks_count_the_threads_cycles_while_it_runs`):
+  the reading of the current thread includes the slice it is running.
 - **Off.** The first present after the monitor turns off drops the ring and
   every query with it, and ends a frame left open.
 
@@ -1526,7 +1555,7 @@ reports both at each present, while the monitor is on.
   arena frees with the frame); two clock reads and a borrow of
   the recorder for each phase of each part, and for its build; one clock
   read and a borrow of the recorder before and after each present (the
-  wait its renderer reports cleared, then taken); and the timing the
+  call its renderer reports cleared, then taken); and the timing the
   switches turn on,
   one clock read around each layout computation and each measurement in
   it, and around each line the platform shapes (only lines the caches
@@ -1539,10 +1568,11 @@ reports both at each present, while the monitor is on.
   exists, and nothing allocates.
 - The renderer, on: one ring (one allocation) and up to 132 queries, made as
   frames first need them; a timestamp at each change of kind, at most 32 a
-  frame; at each present, up to 33 reads of the frame three back and a
-  report, and as a frame begins, up to 33 more of a frame not finished at
-  its present; once a second the census (the atlas's lock and a walk of its
-  textures, of the tiles, and two descriptions).
+  frame; at each present, up to 33 reads of the frame three back, two
+  clock reads and two of the thread's cycles around the swap chain's
+  present, and a report, and as a frame begins, up to 33 more of a frame
+  not finished at its present; once a second the census (the atlas's lock
+  and a walk of its textures, of the tiles, and two descriptions).
 
 ### Known gaps of the monitor
 
@@ -1604,10 +1634,18 @@ reports both at each present, while the monitor is on.
   (`GpuSample::software`).
 - `presenting` and a report published on a real window's present were read,
   not run: the tests drive the timer's own present offscreen, without a
-  window or a swap chain, and hand a wait to a window's present timer by
-  calling it and `publish_gpu` themselves. That DXGI's present waits for the
-  oldest of three frames queued is read from its documented latency, not
+  window or a swap chain, hand a present call to a window's present timer by
+  calling it and `publish_gpu` themselves, and drive the guard's marks
+  around a spin and its difference with readings of their own, not around a
+  swap chain's present. That DXGI's present waits for the oldest of three
+  frames queued, and that it otherwise returns once the runtime and the
+  driver have done their work, are read from its documented latency, not
   measured.
+- The present call's wait (its time less its cycles at the counter's rate,
+  the app's sum) is the time the main thread did not run inside the call:
+  waiting for the GPU's queue, and also a pre-emption by another thread or
+  a lock the driver took, which read as wait too. Its cycles count the
+  interrupts the thread took meanwhile.
 
 ## Tests
 
@@ -1845,10 +1883,13 @@ reports both at each present, while the monitor is on.
   until counted, then replaced only when counted) and go with the window,
   and nothing is kept off; a renderer on another adapter starts its frames
   and their counts again, the old device's drops left out and its passes
-  still adding up; a present's wait is the one its renderer reported inside
-  it, added to the window's presents and given to the frame before it,
-  never more than the present took, none with no report and none from a
-  report published outside a present; the glass passes and every
+  still adding up; a present's call to the swap chain is the one its
+  renderer reported inside it, its time and its cycles added to the
+  window's presents and given to the frame before it, its time never more
+  than the present took and its cycles raw, none with no report, with a
+  report that could not read the cycles or from a report published outside
+  a present, and a sum of cycles stopping at the most a count holds; the
+  glass passes and every
   pass add up; a part's own time leaves out the parts in it and the layout solve in
   it (an outer part spending 2 ms of its own around an erased inner part
   holding a list whose rows' measurements take 1 ms each in the layout
@@ -1899,7 +1940,12 @@ reports both at each present, while the monitor is on.
   offscreen), not again within a second, with the adapter's id and the
   software flag on WARP alone; a rounded clip group's content, drawn without
   the depth buffer, timed as shapes and not as a scroll layer; and the open
-  frame known by the window's `atlas_key`.
+  frame known by the window's `atlas_key`. Without a device, the present
+  guard's call is its two marks' difference, raw (no call when either
+  reading of the cycles failed or they went back); and the marks around a
+  5 ms spin read the thread's cycles as it runs, more than 100 000 and, on
+  x86_64, between a quarter of the time stamp counter's ticks around them
+  and all of them.
 - `cargo run --release --example bisim_run_size -p gpui`: messages as Bisim
   draws them, each before (every run at the text's size) and with inline
   code at 0.85 and the edited mark at 0.67, a wrapped one with every caret

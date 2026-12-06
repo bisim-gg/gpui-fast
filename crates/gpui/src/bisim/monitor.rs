@@ -12,8 +12,9 @@
 //!   counters the window keeps anyway ([`counters`]) as each frame ends
 //!   (`frame_drawn`, a hook at the end of `Window::draw`), and the time each
 //!   present took (`present_timer`, a guard around the window's present),
-//!   with the time it waited in the swap chain's present, which the window's
-//!   renderer reports inside it ([`Presents::wait`]);
+//!   with the swap chain's present call inside it, its time on the clock and
+//!   the main thread's cycles in it, which the window's renderer reports
+//!   inside it ([`Presents::call`], [`PresentCall`]);
 //! - for each window, the time each part of the app took ([`parts`]): its own
 //!   time, the time of the parts inside it and of the layout solve taken
 //!   out (see [`part`]), from the window's first frame that times its
@@ -214,13 +215,14 @@ pub struct Frame {
     /// Shaping text, inside the phase that shaped it.
     pub shaping: Duration,
     /// The present that followed the frame, if one did yet: encoding the
-    /// scene and handing it to the GPU, and the time the swap chain's
-    /// present waited (`present_wait`), on the clock.
+    /// scene and handing it to the GPU, the swap chain's present call
+    /// included (`present_call`), on the clock.
     pub present: Option<Duration>,
-    /// The time that present waited in the swap chain's present, inside
-    /// `present`, as the window's renderer reported it ([`publish_gpu`]);
-    /// `None` with no present yet, or no report from the renderer in it.
-    pub present_wait: Option<Duration>,
+    /// The swap chain's present call inside `present`, as the window's
+    /// renderer reported it ([`publish_gpu`]): its time on the clock and the
+    /// main thread's cycles in it. `None` with no present yet, or no report
+    /// from the renderer in it, or one that could not read the cycles.
+    pub present_call: Option<PresentCall>,
     /// Views built.
     pub views_built: u64,
     /// Views drawn again from last frame.
@@ -250,7 +252,7 @@ impl Frame {
             layout: since(after.layout, before.layout),
             shaping: since(after.shaping, before.shaping),
             present: None,
-            present_wait: None,
+            present_call: None,
             views_built: since(after.views_built, before.views_built),
             views_reused: since(after.views_reused, before.views_reused),
             nodes_created: since(after.nodes_created, before.nodes_created),
@@ -283,18 +285,47 @@ pub fn frames(window: WindowId) -> Vec<Frame> {
     })
 }
 
+/// The swap chain's present call of a present, or of several summed, as the
+/// window's renderer reported it ([`publish_gpu`]), raw: its time on the
+/// clock and the main thread's cycles in it.
+///
+/// The call is the runtime's and the driver's work on the main thread
+/// (flushing and submitting the frame, the kernel's part included) and,
+/// only while frames are queued, the main thread waiting for the GPU. The
+/// cycles count that work and none of the wait, at the time stamp counter's
+/// rate, which the monitor does not know: an app that measures the rate
+/// turns them into time, and the call's time less that is the wait.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PresentCall {
+    /// On the clock.
+    pub time: Duration,
+    /// The main thread's cycles inside it (`QueryThreadCycleTime` on
+    /// Windows), time stamp counter ticks.
+    pub cycles: u64,
+}
+
+impl PresentCall {
+    /// Both summed.
+    pub fn add(&mut self, other: PresentCall) {
+        self.time += other.time;
+        self.cycles = self.cycles.saturating_add(other.cycles);
+    }
+}
+
 /// A window's presents since the monitor turned on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Presents {
     /// Presents, with a frame drawn before them or not (an animation).
     pub count: u64,
-    /// Their time on the clock, summed: the CPU's work, and the time they
-    /// waited in the swap chain's present (`wait`).
+    /// Their time on the clock, summed: the CPU's work, the swap chain's
+    /// present calls included (`call`).
     pub time: Duration,
-    /// The time they waited in the swap chain's present, inside `time`,
-    /// summed, as the window's renderer reported it ([`publish_gpu`]): the
-    /// main thread waiting for the GPU, not working.
-    pub wait: Duration,
+    /// The swap chain's present calls inside `time`, summed, as the window's
+    /// renderer reported them ([`publish_gpu`]), each held within its
+    /// present's time: over the presents whose renderer read the main
+    /// thread's cycles in the call. A present with no such report is in
+    /// `time` alone.
+    pub call: PresentCall,
 }
 
 /// A window's presents since the monitor turned on.
@@ -406,7 +437,8 @@ impl GpuMemory {
 
 /// What a window's renderer has reported about the GPU since the monitor
 /// turned on: totals, for the app to diff, and the latest memory and
-/// adapter. The time its presents waited is the window's [`Presents::wait`].
+/// adapter. Its presents' calls to the swap chain are the window's
+/// [`Presents::call`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GpuSample {
     /// Frames timed on the GPU, on this adapter: since the monitor turned
@@ -446,9 +478,10 @@ pub struct GpuReport {
     pub late: Option<GpuPasses>,
     /// Frames dropped since the last report.
     pub dropped: u64,
-    /// The time this present waited in the swap chain's present, which the
-    /// window's present timer takes ([`Presents::wait`]).
-    pub present_wait: Duration,
+    /// This present's call to the swap chain, its time on the clock and the
+    /// main thread's cycles in it, which the window's present timer takes
+    /// ([`Presents::call`]); `None` where the cycles could not be read.
+    pub present_call: Option<PresentCall>,
     /// The memory the renderer holds, when it counted it.
     pub memory: Option<GpuMemory>,
     /// See [`GpuSample::adapter_luid`].
@@ -468,8 +501,8 @@ pub fn atlas_key<T: ?Sized>(atlas: &Arc<T>) -> usize {
 /// by `atlas_key` (see [`atlas_key`]). For renderers: call it on the main
 /// thread at each present while the monitor is on, inside the window's
 /// present, once the swap chain's present has returned; off, it does
-/// nothing. The time the present waited goes to the window's present timer,
-/// which takes it as the window's present ends.
+/// nothing. The present's call to the swap chain goes to the window's
+/// present timer, which takes it as the window's present ends.
 #[doc(hidden)]
 pub fn publish_gpu(atlas_key: usize, report: GpuReport) {
     if !ON.load(Ordering::Relaxed) {
@@ -479,7 +512,7 @@ pub fn publish_gpu(atlas_key: usize, report: GpuReport) {
         let Some(recorder) = recorder.as_mut() else {
             return;
         };
-        recorder.waited = Some(report.present_wait);
+        recorder.call = report.present_call;
         let ix = match recorder
             .gpu
             .iter()
@@ -631,9 +664,9 @@ struct Recorder {
     gpu: Vec<GpuRecord>,
     /// The parts being timed, innermost last. See [`part`].
     open: Vec<Open>,
-    /// The time the present being timed waited in the swap chain's present,
-    /// as its renderer reported it, for the window's present timer to take.
-    waited: Option<Duration>,
+    /// The swap chain's present call of the present being timed, as its
+    /// renderer reported it, for the window's present timer to take.
+    call: Option<PresentCall>,
 }
 
 impl Recorder {
@@ -817,9 +850,9 @@ fn switch_off(window: &mut Window, cx: &App) {
 }
 
 /// Times a window's present while the monitor is on: the guard held around
-/// it, which takes the time the swap chain's present waited from the report
-/// the window's renderer publishes inside it ([`publish_gpu`]). Off, one
-/// relaxed load.
+/// it, which takes the swap chain's present call (its time and the main
+/// thread's cycles in it) from the report the window's renderer publishes
+/// inside it ([`publish_gpu`]). Off, one relaxed load.
 #[inline]
 pub(crate) fn present_timer(window: WindowId) -> PresentTimer {
     if !ON.load(Ordering::Relaxed) {
@@ -828,7 +861,7 @@ pub(crate) fn present_timer(window: WindowId) -> PresentTimer {
     // A report published outside a window's present is no present's.
     RECORDER.with_borrow_mut(|recorder| {
         if let Some(recorder) = recorder.as_mut() {
-            recorder.waited = None;
+            recorder.call = None;
         }
     });
     PresentTimer(Some((window, Instant::now())))
@@ -848,16 +881,23 @@ impl Drop for PresentTimer {
             let Some(recorder) = recorder.as_mut() else {
                 return;
             };
-            let wait = recorder.waited.take().map(|wait| wait.min(time));
+            // Inside the present, so never longer than it; the cycles are
+            // kept raw, for the app to turn into time.
+            let call = recorder.call.take().map(|call| PresentCall {
+                time: call.time.min(time),
+                cycles: call.cycles,
+            });
             let record = recorder.window(window);
             record.presents.count += 1;
             record.presents.time += time;
-            record.presents.wait += wait.unwrap_or_default();
+            if let Some(call) = call {
+                record.presents.call.add(call);
+            }
             if std::mem::take(&mut record.awaiting_present)
                 && let Some(frame) = record.frames.back_mut()
             {
                 frame.present = Some(time);
-                frame.present_wait = wait;
+                frame.present_call = call;
             }
         });
     }
