@@ -44,7 +44,9 @@ use windows::Win32::{
 };
 use windows_core::{BOOL, Interface};
 
-use super::{GpuTimer, Kind, Mark, OPEN, OPEN_SERIAL, Read, STAMPS, call_between, passes};
+use super::{
+    GpuTimer, Kind, Mark, OPEN, OPEN_SERIAL, Read, STAMPS, call_between, passes, thread_cycles,
+};
 use crate::DirectXAtlas;
 use crate::directx_renderer::{
     DirectXGlobalElements, DirectXRenderPipelines, GlobalParams, RENDER_TARGET_FORMAT,
@@ -701,35 +703,46 @@ fn a_present_call_is_the_clock_and_the_cycles_between_its_marks() {
     );
 }
 
-/// The guard's marks read the thread's cycles as it runs, the running slice
-/// included: a thread spinning between them counts cycles for nearly all the
-/// time between them, and never more than the time stamp counter moved
-/// around them, since the clock's stretch holds the cycles'.
+/// The guard's marks read the thread's cycles as it runs: a thread spinning
+/// between them until it has run a million cycles of its own reads at least
+/// those, and never more than the time stamp counter moved around them,
+/// since the clock's stretch holds the cycles'. The spin is bounded by the
+/// thread's own cycles, not by the clock: tests and builds run side by
+/// side, and the thread may wait for a processor any time in it, which
+/// holds back the cycles and not the clock, so no bound here is a share of
+/// the time.
 #[test]
 fn the_present_guards_marks_count_the_threads_cycles_while_it_runs() {
-    let spin = Duration::from_millis(5);
+    const RUN: u64 = 1_000_000;
     #[cfg(target_arch = "x86_64")]
     let tsc_before = unsafe { core::arch::x86_64::_rdtsc() };
     let before = Mark::before();
     let started_at = Instant::now();
-    while started_at.elapsed() < spin {
+    let from = before.cycles.expect("the thread's cycles");
+    loop {
+        let ran = thread_cycles()
+            .expect("the thread's cycles")
+            .saturating_sub(from);
+        if ran >= RUN {
+            break;
+        }
+        // A reading that never moves fails here, not by hanging the run.
+        assert!(
+            started_at.elapsed() < Duration::from_secs(30),
+            "the thread's cycles stopped at {ran}"
+        );
         std::hint::spin_loop();
     }
     let after = Mark::after();
     #[cfg(target_arch = "x86_64")]
     let tsc_after = unsafe { core::arch::x86_64::_rdtsc() };
     let call = call_between(before, after).expect("the thread's cycles");
-    assert!(call.time >= spin, "{call:?}");
-    // At any rate a time stamp counter runs at (well over 100 MHz), 5 ms
-    // spinning is more than 100 000 cycles.
-    assert!(call.cycles > 100_000, "{call:?}");
+    assert!(call.cycles >= RUN, "{call:?}");
+    assert!(call.time > Duration::ZERO, "{call:?}");
     #[cfg(target_arch = "x86_64")]
     {
         let ticks = tsc_after - tsc_before;
         assert!(call.cycles <= ticks, "{call:?} in {ticks} ticks");
-        // Spinning, the thread ran for most of it; tests run side by side,
-        // so a quarter at least.
-        assert!(call.cycles >= ticks / 4, "{call:?} in {ticks} ticks");
     }
 }
 

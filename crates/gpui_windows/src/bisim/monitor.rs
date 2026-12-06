@@ -823,8 +823,10 @@ fn call_between(before: Mark, after: Mark) -> Option<PresentCall> {
 }
 
 /// The calling thread's cycles so far (`QueryThreadCycleTime`): time stamp
-/// counter ticks while it ran, the kernel's part and the interrupts it took
-/// included; `None` where Windows does not give them.
+/// counter ticks while it ran, the kernel's part included. Windows does not
+/// charge a thread the interrupts and DPCs its processor serviced while it
+/// ran, so they are left out and read as wait, as a pre-emption does.
+/// `None` where Windows does not give them.
 fn thread_cycles() -> Option<u64> {
     let mut cycles = 0;
     unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) }

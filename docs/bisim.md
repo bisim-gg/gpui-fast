@@ -1532,10 +1532,12 @@ reports both at each present, while the monitor is on.
   cycles' whole. Both go out raw; a failed reading of the cycles on either
   side, or cycles that went back, report no call. The cycles are time stamp
   counter ticks while the thread ran: the app, which measures that rate,
-  takes them out of the call's time, and what is left is the wait. A thread
-  spinning between two marks counts cycles for most of the counter's ticks
-  around them, and never more (`the_present_guards_marks_count_the_threads_cycles_while_it_runs`):
-  the reading of the current thread includes the slice it is running.
+  takes them out of the call's time, and what is left is the wait. The
+  reading of the current thread includes the slice it is running. A thread
+  spinning between two marks until it has run a million cycles of its own
+  reads at least those, and never more than the counter's ticks around
+  them (`the_present_guards_marks_count_the_threads_cycles_while_it_runs`),
+  however long it is descheduled in the spin.
 - **Off.** The first present after the monitor turns off drops the ring and
   every query with it, and ends a frame left open.
 
@@ -1643,9 +1645,15 @@ reports both at each present, while the monitor is on.
   measured.
 - The present call's wait (its time less its cycles at the counter's rate,
   the app's sum) is the time the main thread did not run inside the call:
-  waiting for the GPU's queue, and also a pre-emption by another thread or
-  a lock the driver took, which read as wait too. Its cycles count the
-  interrupts the thread took meanwhile.
+  waiting for the GPU's queue, and also a pre-emption by another thread, a
+  lock the driver took, and the interrupts and DPCs its processor serviced
+  meanwhile (the GPU's own completion interrupt can be one), which read as
+  wait too: since Vista, Windows does not charge interrupt time to the
+  thread it interrupted. That is read from how Microsoft describes its
+  cycle accounting, not measured, and so is the reading of the current
+  thread including the slice it is running, which the guard's test does not
+  bound (a spinning thread's share of the counter's ticks depends on what
+  else runs).
 
 ## Tests
 
@@ -1943,9 +1951,12 @@ reports both at each present, while the monitor is on.
   frame known by the window's `atlas_key`. Without a device, the present
   guard's call is its two marks' difference, raw (no call when either
   reading of the cycles failed or they went back); and the marks around a
-  5 ms spin read the thread's cycles as it runs, more than 100 000 and, on
-  x86_64, between a quarter of the time stamp counter's ticks around them
-  and all of them.
+  spin that lasts until the thread has run a million cycles of its own read
+  at least those and, on x86_64, never more than the time stamp counter's
+  ticks around them, bounds that hold however long the thread waits for a
+  processor while other tests and builds run (a share of the ticks, as it
+  once also asserted, does not: here it fell below 1% with the processors
+  oversubscribed).
 - `cargo run --release --example bisim_run_size -p gpui`: messages as Bisim
   draws them, each before (every run at the text's size) and with inline
   code at 0.85 and the edited mark at 0.67, a wrapped one with every caret
