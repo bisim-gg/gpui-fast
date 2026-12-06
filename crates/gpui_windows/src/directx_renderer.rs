@@ -274,6 +274,7 @@ impl DirectXRenderer {
 
     #[inline]
     pub(crate) fn present(&mut self) -> Result<()> {
+        let _bisim = crate::bisim::monitor::presenting(self);
         let result = unsafe {
             self.resources
                 .as_ref()

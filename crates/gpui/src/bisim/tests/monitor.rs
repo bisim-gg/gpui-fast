@@ -1248,22 +1248,36 @@ fn a_present_is_timed_and_given_to_the_frame_before_it() {
     assert_eq!(monitor::frames(id).len(), 1);
 }
 
-fn sample(frames: u64) -> monitor::GpuSample {
-    monitor::GpuSample {
-        frames,
-        time: Duration::from_micros(frames * 100),
-        memory: monitor::GpuMemory {
-            text: frames * 1024,
-            ..Default::default()
-        },
+/// A frame of `micros` µs of text on the GPU.
+fn gpu_frame(micros: u64) -> monitor::GpuPasses {
+    monitor::GpuPasses {
+        text: Duration::from_micros(micros),
         ..Default::default()
     }
 }
 
-/// A renderer's numbers go to the window whose atlas it names, replace the
-/// last, and go with the window.
+/// A report with a frame of `micros` µs, `dropped` frames dropped, and the
+/// memory counted when `text_bytes` is given.
+fn report(micros: u64, dropped: u64, text_bytes: Option<u64>) -> monitor::GpuReport {
+    monitor::GpuReport {
+        frame: Some(gpu_frame(micros)),
+        dropped,
+        present_wait: Duration::from_micros(10),
+        memory: text_bytes.map(|text| monitor::GpuMemory {
+            text,
+            ..Default::default()
+        }),
+        adapter_luid: 7,
+        software: false,
+    }
+}
+
+/// A renderer's reports add up for the window whose atlas it names: frames,
+/// drops, passes and the waits in its presents summed, its last frames kept
+/// in order, the memory replaced only when counted; and they go with the
+/// window.
 #[test]
-fn a_gpu_sample_goes_to_its_window_and_goes_with_it() {
+fn a_renderers_gpu_reports_add_up_for_its_window_and_go_with_it() {
     let _serial = serial();
     let mut cx = test_context();
     let first = cx.add_window(|_, _| Line { tick: 0 });
@@ -1275,24 +1289,52 @@ fn a_gpu_sample_goes_to_its_window_and_goes_with_it() {
         .unwrap()
     };
     let gpu = |cx: &mut TestAppContext, window: WindowHandle<Line>| {
-        cx.update_window(window.into(), |_, window, _| monitor::gpu(window))
-            .unwrap()
+        cx.update_window(window.into(), |_, window, _| {
+            (monitor::gpu(window), monitor::gpu_frames(window))
+        })
+        .unwrap()
     };
     let (first_key, second_key) = (key(&mut cx, first), key(&mut cx, second));
     assert_ne!(first_key, second_key);
 
     // Off, nothing is kept.
-    monitor::publish_gpu(first_key, sample(1));
-    assert_eq!(gpu(&mut cx, first), None);
+    monitor::publish_gpu(first_key, report(100, 0, Some(1024)));
+    assert_eq!(gpu(&mut cx, first), (None, Vec::new()));
 
     monitor::set_enabled(true);
-    monitor::publish_gpu(first_key, sample(1));
-    monitor::publish_gpu(second_key, sample(2));
-    assert_eq!(gpu(&mut cx, first), Some(sample(1)));
-    assert_eq!(gpu(&mut cx, second), Some(sample(2)));
-    monitor::publish_gpu(first_key, sample(3));
-    assert_eq!(gpu(&mut cx, first), Some(sample(3)));
-    assert_eq!(gpu(&mut cx, second), Some(sample(2)));
+    monitor::publish_gpu(first_key, report(100, 0, Some(1024)));
+    monitor::publish_gpu(first_key, report(300, 2, None));
+    monitor::publish_gpu(
+        first_key,
+        monitor::GpuReport {
+            frame: None,
+            ..report(0, 1, Some(4096))
+        },
+    );
+    monitor::publish_gpu(second_key, report(50, 0, Some(8)));
+    let (sample, frames) = gpu(&mut cx, first);
+    let sample = sample.unwrap();
+    assert_eq!(frames, vec![gpu_frame(100), gpu_frame(300)]);
+    assert_eq!(sample.frames, 2);
+    assert_eq!(sample.dropped, 3);
+    assert_eq!(sample.presents, 3);
+    assert_eq!(sample.present_wait, Duration::from_micros(30));
+    assert_eq!(sample.passes.text, Duration::from_micros(400));
+    assert_eq!(sample.passes.total(), Duration::from_micros(400));
+    assert_eq!(sample.memory.text, 4096);
+    assert_eq!(sample.adapter_luid, 7);
+    let (second_sample, second_frames) = gpu(&mut cx, second);
+    assert_eq!(second_frames, vec![gpu_frame(50)]);
+    assert_eq!(second_sample.unwrap().memory.text, 8);
+
+    // A window keeps its last 240 frames.
+    for micros in 0..300 {
+        monitor::publish_gpu(second_key, report(micros, 0, None));
+    }
+    let (_, second_frames) = gpu(&mut cx, second);
+    assert_eq!(second_frames.len(), monitor::FRAMES);
+    assert_eq!(second_frames[0], gpu_frame(300 - monitor::FRAMES as u64));
+    assert_eq!(*second_frames.last().unwrap(), gpu_frame(299));
 
     redraw(&mut cx, second);
     redraw(&mut cx, second);
@@ -1301,10 +1343,35 @@ fn a_gpu_sample_goes_to_its_window_and_goes_with_it() {
     redraw(&mut cx, first);
     assert_eq!(monitor::gpu_samples_kept(), 1);
     assert!(monitor::frames(second.window_id()).is_empty());
-    assert_eq!(gpu(&mut cx, first), Some(sample(3)));
+    assert_eq!(gpu(&mut cx, first).0, Some(sample));
 
     monitor::set_enabled(false);
-    assert_eq!(gpu(&mut cx, first), None);
+    assert_eq!(gpu(&mut cx, first), (None, Vec::new()));
+}
+
+/// The glass passes and every pass add up.
+#[test]
+fn gpu_passes_add_up() {
+    let passes = monitor::GpuPasses {
+        shapes: Duration::from_micros(1),
+        text: Duration::from_micros(2),
+        pictures: Duration::from_micros(4),
+        scroll_layers: Duration::from_micros(8),
+        glass_capture: Duration::from_micros(16),
+        glass_blur: Duration::from_micros(32),
+        glass_composite: Duration::from_micros(64),
+        other: Duration::from_micros(128),
+    };
+    assert_eq!(passes.glass(), Duration::from_micros(112));
+    assert_eq!(passes.total(), Duration::from_micros(255));
+    let memory = monitor::GpuMemory {
+        text: 1,
+        pictures: 2,
+        scroll_layers: 4,
+        glass: 8,
+        surfaces: 16,
+    };
+    assert_eq!(memory.total(), 31);
 }
 
 /// The glyph boxes, except that the platform takes 1 ms to shape a line

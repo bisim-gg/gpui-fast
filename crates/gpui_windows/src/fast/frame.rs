@@ -49,6 +49,7 @@ pub(crate) struct FrameState {
     /// Set where overdraw culling is not wanted (`fast::occlusion::wanted`).
     pub(crate) skip_occlusion: bool,
     pub(crate) bisim_glass: crate::bisim::glass::GlassFrame,
+    pub(crate) bisim_monitor: crate::bisim::monitor::GpuTimer,
 }
 
 impl FrameState {
@@ -252,6 +253,7 @@ pub(crate) fn draw_scene_masked(
     let mut path_tile_cursor = 0;
 
     for batch in scene.batches() {
+        crate::bisim::monitor::mark(target, frame, scene, &batch, mask);
         if let (Some(depth_scale), Some(viewport)) = (target.depth_scale, viewport.as_ref()) {
             if matches!(&batch, PrimitiveBatch::Quads(_)) {
                 set_depth_range(device_context, viewport, 0.0, 1.0);

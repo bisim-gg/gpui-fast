@@ -18,17 +18,17 @@ pub(crate) struct DirectXAtlas(pub(crate) Mutex<AtlasState<DirectXAtlasTextures>
 pub(crate) struct DirectXAtlasTextures {
     device: ID3D11Device,
     device_context: ID3D11DeviceContext,
-    monochrome_textures: AtlasTextureList<DirectXAtlasTexture>,
-    polychrome_textures: AtlasTextureList<DirectXAtlasTexture>,
-    subpixel_textures: AtlasTextureList<DirectXAtlasTexture>,
+    pub(crate) monochrome_textures: AtlasTextureList<DirectXAtlasTexture>,
+    pub(crate) polychrome_textures: AtlasTextureList<DirectXAtlasTexture>,
+    pub(crate) subpixel_textures: AtlasTextureList<DirectXAtlasTexture>,
     pub(crate) fast_opaque_tiles: crate::fast::opaque_tiles::OpaqueTiles,
     pub(crate) fast_partial_uploads: crate::fast::partial::Uploads,
 }
 
-struct DirectXAtlasTexture {
+pub(crate) struct DirectXAtlasTexture {
     id: AtlasTextureId,
-    bytes_per_pixel: u32,
-    allocator: BucketedAtlasAllocator,
+    pub(crate) bytes_per_pixel: u32,
+    pub(crate) allocator: BucketedAtlasAllocator,
     texture: ID3D11Texture2D,
     view: [Option<ID3D11ShaderResourceView>; 1],
     live_atlas_keys: u32,

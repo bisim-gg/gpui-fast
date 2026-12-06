@@ -4,11 +4,14 @@
 //! as HarfBuzz places them (`shape`), and the right-to-left text of
 //! `gpui::bisim::bidi` is checked against DirectWrite itself, the shaping and
 //! wrapping run on the real shaper. A change of the lines a wheel notch
-//! scrolls is read when Windows announces it (`wheel_settings`).
+//! scrolls is read when Windows announces it (`wheel_settings`). While the
+//! performance monitor is on, each frame is timed on the GPU by kind of work
+//! and the renderer's GPU memory counted (`monitor`).
 //! Everything Bisim changes in gpui-fast is listed in `docs/bisim.md`.
 
 pub(crate) mod app_fonts;
 pub(crate) mod glass;
+pub(crate) mod monitor;
 pub(crate) mod run_size;
 pub(crate) mod shape;
 pub(crate) mod wheel_settings;

@@ -69,6 +69,7 @@ use windows::Win32::{
 };
 use windows_core::{Interface, PCSTR};
 
+use crate::bisim::monitor::{GpuTimer, Kind, note};
 use crate::fast::frame::{FrameState, Target};
 
 #[cfg(test)]
@@ -233,6 +234,7 @@ fn draw(
 ) -> Result<()> {
     crate::fast::rounded_clip::bind(target, &mut frame.rounded_masks, mask)?;
     let glass = &mut frame.bisim_glass;
+    let timer = &mut frame.bisim_monitor;
     let result = (|| -> Result<()> {
         if !glass.ready(target.device)? {
             return Ok(());
@@ -247,13 +249,14 @@ fn draw(
                     max_lightness,
                 }) => glass.capture(
                     target,
+                    timer,
                     scene,
                     region,
                     sigma,
                     [saturation, brightness, max_lightness],
                 )?,
                 Some(GlassPass::Composite(composite)) => {
-                    glass.composite(target, scene, &composite)?
+                    glass.composite(target, timer, scene, &composite)?
                 }
                 None => {}
             }
@@ -274,12 +277,16 @@ fn draw(
 /// scene, the pre-pass draws only the quads below the first glass, and the
 /// globals tell the quad pass to draw the opaque rectangles past them (as
 /// rounded clip content and layer tiles do).
+///
+/// The pre-pass draws as soon as this returns: its work on the GPU is
+/// shapes, for the performance monitor.
 pub(crate) fn opaque_quads(
     target: &Target<'_>,
     frame: &mut FrameState,
     scene: &Scene,
     viewport: &D3D11_VIEWPORT,
 ) -> Result<u32> {
+    note(target, &mut frame.bisim_monitor, Kind::Shapes);
     let glass = &mut frame.bisim_glass;
     // A frame of its own: what the last one left waiting is gone.
     glass.drop_pending();
@@ -532,6 +539,23 @@ impl GlassFrame {
         }
     }
 
+    /// The bytes of every texture glass holds, as created: the copy of the
+    /// backdrop in the target's 8-bit format, the rest in half floats.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.copy
+            .iter()
+            .chain(self.levels.iter().flatten())
+            .chain(&self.across)
+            .chain(&self.pool)
+            .chain(self.pending.iter().map(|captured| &captured.result))
+            .map(|texture| {
+                texture.width as u64
+                    * texture.height as u64
+                    * crate::bisim::monitor::texel_bytes(texture.format)
+            })
+            .sum()
+    }
+
     fn release(&mut self, texture: Texture) {
         if self.pool.len() < POOL_LIMIT {
             self.pool.push(texture);
@@ -541,6 +565,7 @@ impl GlassFrame {
     fn capture(
         &mut self,
         target: &Target<'_>,
+        timer: &mut GpuTimer,
         scene: &Scene,
         region: Bounds<ScaledPixels>,
         sigma: f32,
@@ -591,6 +616,7 @@ impl GlassFrame {
             view_format,
             false,
         )?;
+        note(target, timer, Kind::GlassCapture);
         unsafe {
             context.CopySubresourceRegion(
                 &copy.texture,
@@ -611,6 +637,7 @@ impl GlassFrame {
             );
         }
 
+        note(target, timer, Kind::GlassBlur);
         let passes = (|| -> Result<(Texture, (u32, u32))> {
             unsafe {
                 context.RSSetState(&objects.plain);
@@ -736,6 +763,7 @@ impl GlassFrame {
     fn composite(
         &mut self,
         target: &Target<'_>,
+        timer: &mut GpuTimer,
         scene: &Scene,
         glass: &GlassComposite,
     ) -> Result<()> {
@@ -815,6 +843,7 @@ impl GlassFrame {
             ],
             ..Params::default()
         };
+        note(target, timer, Kind::GlassComposite);
         write_params(context, objects, &params)?;
         unsafe {
             context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);

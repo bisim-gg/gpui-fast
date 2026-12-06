@@ -38,9 +38,9 @@ const POOL_LIMIT: usize = 8;
 
 /// A window's scroll layer tiles, and what rasterizing them takes.
 pub(crate) struct TileCache {
-    tiles: FxHashMap<(LayerKey, TileCoord), Tile>,
+    pub(crate) tiles: FxHashMap<(LayerKey, TileCoord), Tile>,
     layers: FxHashMap<LayerKey, SeenLayer>,
-    pool: Vec<TileTexture>,
+    pub(crate) pool: Vec<TileTexture>,
     frame: u64,
     budget_bytes: u64,
     /// Per tile size: the global parameters tiles are drawn with.
@@ -66,7 +66,7 @@ impl Default for TileCache {
     }
 }
 
-struct Tile {
+pub(crate) struct Tile {
     /// The generation of the content the texture holds, or will hold once
     /// this frame's rasterization runs.
     generation: u64,
@@ -74,7 +74,7 @@ struct Tile {
     valid: bool,
     /// The last frame that composited or rasterized the tile.
     last_used: u64,
-    texture: Option<TileTexture>,
+    pub(crate) texture: Option<TileTexture>,
 }
 
 struct SeenLayer {
@@ -83,7 +83,7 @@ struct SeenLayer {
 }
 
 pub(crate) struct TileTexture {
-    size: u32,
+    pub(crate) size: u32,
     /// Read back by the pixel tests; the views keep it alive otherwise.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) texture: ID3D11Texture2D,
@@ -91,7 +91,7 @@ pub(crate) struct TileTexture {
     pub(crate) view: Option<ID3D11ShaderResourceView>,
 }
 
-fn tile_bytes(tile_size: u32) -> u64 {
+pub(crate) fn tile_bytes(tile_size: u32) -> u64 {
     tile_size as u64 * tile_size as u64 * 4
 }
 

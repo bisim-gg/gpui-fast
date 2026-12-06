@@ -275,10 +275,10 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
 - The performance monitor's core (`bisim::monitor`), exported as the module
   `gpui::bisim_monitor`: `set_enabled`, `enabled`, `counters` (`Counters`),
   `layout_clock`, `frames` (`Frame`, `FRAMES`), `presents` (`Presents`),
-  `part` (`Part`), `parts` (`PartTime`) and `gpu` (`GpuSample`,
-  `GpuPasses`, `GpuMemory`). Hidden from the docs, for renderer crates:
-  `publish_gpu` and `atlas_key`. See
-  [Performance monitor](#performance-monitor).
+  `part` (`Part`), `parts` (`PartTime`), `gpu` (`GpuSample`, `GpuMemory`
+  with `total`) and `gpu_frames` (`GpuPasses`, with `glass` and `total`).
+  Hidden from the docs, for renderer crates: `publish_gpu`, `GpuReport` and
+  `atlas_key`. See [Performance monitor](#performance-monitor).
 
 `LineLayout`, `ShapedRun` and `ShapedGlyph` keep upstream's fields: GPUI Kit
 builds them with exhaustive struct literals (`tab_stops.rs`, `inline.rs`), so
@@ -338,6 +338,10 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/window.rs`, performance monitor | `Window::draw` calls `bisim::monitor::frame_drawn` after `self.needs_present.set(true)`; `Window::present` holds the guard `bisim::monitor::present_timer` from just before `fast::composition::present` | the monitor keeps each frame as it ends, and times each present |
 | `crates/gpui/src/fast/stats.rs` | `FramePhaseTimes`' `build`, `prepaint` and `paint` are `pub(crate)` | the monitor reads a frame's phases without `test-support`, where `Window::layout_stats` is not compiled |
 | `crates/gpui/src/fast/text.rs`, performance monitor | `LineShaping`'s `lines_shaped`, `shape_nanos` and `shape_timed` are `pub(crate)` | the monitor reads the lines shaped and their time, and turns that timing on and off |
+| `crates/gpui_windows/src/fast/frame.rs`, performance monitor | `FrameState::bisim_monitor` (`bisim::monitor::GpuTimer`, empty until the monitor is on); the first line of `draw_scene_masked`'s batch loop is `bisim::monitor::mark` | each batch's kind of work, timed on the GPU while the monitor is on |
+| `crates/gpui_windows/src/directx_renderer.rs` | `present` holds the guard `bisim::monitor::presenting` from its first line | ends the frame's GPU timing, reads the frame three back, counts the GPU memory when due, and reports it after the swap chain's present with the time that took |
+| `crates/gpui_windows/src/directx_atlas.rs` | `DirectXAtlasTextures`' three texture lists, `DirectXAtlasTexture`, and its `bytes_per_pixel` and `allocator` are `pub(crate)` | the monitor counts the atlas's texture bytes |
+| `crates/gpui_windows/src/fast/layers/tile_cache.rs` | `TileCache`'s `tiles` and `pool`, `Tile` and its `texture`, `TileTexture::size` and `tile_bytes` are `pub(crate)` | the monitor counts the scroll layers' tile bytes |
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
 
 New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
@@ -345,8 +349,8 @@ New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
 `monitor.rs`, `reorder.rs`, `run_size.rs`, `smooth_scroll.rs`, `text_direction.rs`,
 `text_hit.rs`, `tooltip.rs`, `tests/`),
 `crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `glass/mod.rs`,
-`glass/glass.hlsl`, `glass/tests.rs`, `run_size.rs`, `shape.rs`,
-`wheel_settings.rs`),
+`glass/glass.hlsl`, `glass/tests.rs`, `monitor.rs`, `monitor/tests.rs`,
+`run_size.rs`, `shape.rs`, `wheel_settings.rs`),
 `crates/gpui/examples/bisim_rtl.rs`, `crates/gpui/examples/bisim_glass.rs`,
 `crates/gpui/examples/bisim_run_size.rs` and this page. No crate was added
 for glass or run sizes, nor for the frame clock: gpui's `windows`
@@ -436,6 +440,19 @@ dependency takes the workspace's features, which already include
   without it), or a part is no longer drawn as its element alone. The gate
   in `tests/monitor.rs` (`a_part_draws_as_its_element_alone_*`) is what
   shows it.
+- `fast/frame.rs`, `draw_scene_masked`: `bisim::monitor::mark` must stay the
+  first line of the batch loop, before the batch draws, and keep being
+  handed the loop's `mask` (a rounded clip group's content is drawn with
+  one, and is told apart from a scroll layer tile's by it). A new batch kind
+  needs a kind in `bisim::monitor::Kind::of`; a new pass that draws outside
+  the loop (as the opaque pre-pass does) needs a `bisim::monitor::note`
+  before it, or its time counts to the kind before. If gpui-fast renames
+  the atlas's texture lists or the tile cache's maps, follow it in
+  `bisim::monitor::atlas_bytes` and `tile_bytes`.
+- `directx_renderer.rs`, `present`: `bisim::monitor::presenting`'s guard
+  must be taken before the swap chain presents (it ends the frame's
+  timestamps, which the present then hands to the GPU) and held across it.
+  If upstream presents from somewhere else, the frame must be ended there.
 
 ## GPUI Kit
 
@@ -1304,8 +1321,9 @@ of its own showing which parts of the app use memory, processor and
 graphics, live. The app reads what Windows says itself; what only GPUI
 knows comes from `bisim::monitor`, exported as the module
 `gpui::bisim_monitor`: each window's frames, its presents, the time each
-part of the app takes in them, and (once the renderer publishes them) the
-GPU's numbers. No crate was added, nor a Cargo feature: gpui's own
+part of the app takes in them, and the GPU's numbers, which
+`gpui_windows`' renderer reports (`gpui_windows`' `bisim::monitor`, see
+[The GPU](#the-gpu)). No crate was added, nor a Cargo feature: gpui's own
 `profiler` feature, which needs `hdrhistogram`, is not used.
 
 ### What it keeps
@@ -1374,14 +1392,83 @@ GPU's numbers. No crate was added, nor a Cargo feature: gpui's own
   and nothing allocated. `Part`'s own
   `Element` methods are what a delegate holding a part (GPUI Kit's
   `A11yDisabled`, say) draws it through.
-- **GPU** (`publish_gpu`, `gpu`): a renderer publishes its numbers (frames
-  timed and dropped, GPU time by kind of batch, memory by owner, the
-  adapter) under the address of the window's sprite atlas (`atlas_key`), and
-  `gpu` finds them by the window's atlas. Nothing publishes yet: `gpui_windows`'
-  GPU timer is the next step, so `gpu` answers `None`.
+- **GPU** (`publish_gpu`, `gpu`, `gpu_frames`): a renderer reports at each
+  present (`GpuReport`: a frame read on the GPU if one was, frames dropped
+  since the last report, the time the present waited, the memory when it
+  counted it, the adapter) under the address of the window's sprite atlas
+  (`atlas_key`). The recorder adds the reports up per window: `gpu` gives
+  the totals since the monitor turned on (frames read and dropped, the
+  passes summed by kind, presents and their waits) with the last memory and
+  adapter, and `gpu_frames` the last 240 frames read, each with its passes,
+  for the app to take percentiles from. Both find a window by its atlas.
 - **Closed windows.** Nothing tells the monitor a window closed, so at the
   next frame any window draws, the frames, presents, parts, notes and GPU
   numbers of windows that are gone go.
+
+### The GPU
+
+`gpui_windows`' `bisim::monitor` times each frame a window's renderer draws
+on the GPU, by kind of work, counts the GPU memory the renderer holds, and
+reports both at each present, while the monitor is on.
+
+- **Kinds** (`Kind`, `GpuPasses`). `fast::frame::draw_scene_masked` notes
+  each batch's kind as the first line of its batch loop (`mark`): shapes
+  (quads, shadows, paths), text (monochrome and subpixel sprites, which
+  are glyphs and the monochrome icons that share their atlas, and
+  underlines), pictures (other polychrome sprites, colour emoji included),
+  scroll layers (a layer's tiles composited, and every batch drawn into a
+  tile), and glass's three passes, which our glass code notes itself
+  (`note`): capture (copying the backdrop out of the target), blur
+  (shrinking and blurring it) and composite (drawing the material). The
+  opaque pre-pass is noted as shapes by `bisim::glass::opaque_quads`, just
+  before it draws. A scene drawn without the depth buffer and without a mask
+  is a tile's; a rounded clip group's content is drawn without the depth
+  buffer too, but with a mask, and is timed by its own kinds (or as scroll
+  layers inside a tile). A glass batch and a rounded clip group's batch note
+  nothing themselves: what they draw notes its kinds.
+- **Clock readings.** The GPU's clock is read (a timestamp query ended)
+  only where the kind changes, so the time between two readings is the
+  kind's. A frame is one disjoint query around its timestamps, from its
+  first note to its present, which ends it with one more timestamp. A frame
+  takes at most 32 timestamps, its closing one included, so 33 queries with
+  its disjoint one: a frame whose kind changes more often counts the rest
+  of its work as other (`GpuPasses::other`).
+- **Reading.** A frame is read three frames after it was drawn (a ring of
+  four frames), through `GetData` called through the vtable with
+  `D3D11_ASYNC_GETDATA_DONOTFLUSH` (the wrapper folds `S_FALSE`, not ready,
+  into success), never waiting. A frame the GPU has not finished by then,
+  whose clock changed during it (disjoint) or gives no frequency, or whose
+  timestamps go back, is dropped and counted (`GpuSample::dropped`), never
+  read as nothing. Each query is made the first time a frame needs it and
+  kept, with its `ID3D11Asynchronous` cast and the device that made it; on
+  another device (a lost one replaced, `fast/device_recovery.rs`) the ring
+  is made again, and its frames in flight count as dropped.
+- **One frame at a time.** One disjoint query is open at a time, process
+  wide: every window draws on the main thread with the same device context.
+  The open frame keeps its owner (the address of its renderer's atlas, which
+  is `atlas_key` of the window's sprite atlas), the device context that
+  began it and its disjoint query, so the first note of another owner ends
+  it, and its owner, finding it gone at its next note or present, drops it.
+  A render that is never presented (`render_to_image`, or a draw that
+  failed) leaves nothing open once another window draws, the monitor's own
+  window included.
+- **Memory** (`GpuMemory`). At the first present after the monitor turns on,
+  and at most once a second after, the renderer counts the textures it
+  holds, each at its size as created: the monochrome and subpixel atlas
+  textures (text), the polychrome ones (pictures), the scroll layers' tiles
+  and their pool, glass's textures (`GlassFrame::bytes`: the backdrop's copy
+  at 4 bytes a texel, the rest half floats at 8), and the swap chain's
+  buffers and the depth buffer, from their descriptions.
+- **The adapter.** Its locally unique id and whether it draws in software
+  (WARP), from the renderer's own adapter (`GetDesc1`), once per device.
+- **Reports.** `presenting`, a guard taken on the first line of
+  `DirectXRenderer::present`, ends the frame, reads the one three back and
+  counts the memory when due, before the swap chain presents; once the
+  present returns it publishes the report (`publish_gpu`) with the time the
+  present took (`GpuSample::present_wait`, the base swap chain's present
+  only).
+- **Off.** The first present after the monitor turns off drops the ring and
+  every query with it, and ends a frame left open.
 
 ### Cost
 
@@ -1402,6 +1489,15 @@ GPU's numbers. No crate was added, nor a Cargo feature: gpui's own
   one clock read around each layout computation and each measurement in
   it, and around each line the platform shapes (only lines the caches
   miss).
+- The renderer, off: each batch's `mark`, the pre-pass's and each glass
+  pass's `note` is one relaxed load; `presenting` is two (the monitor's
+  switch, and whether a frame is open). No ring, query or clock read
+  exists, and nothing allocates.
+- The renderer, on: one ring (one allocation) and up to 132 queries, made as
+  frames first need them; a timestamp at each change of kind, at most 32 a
+  frame; at each present, up to 33 reads of the frame three back and a
+  report; once a second the census (the atlas's lock and a walk of its
+  textures, of the tiles, and two descriptions).
 
 ### Known gaps of the monitor
 
@@ -1434,7 +1530,30 @@ GPU's numbers. No crate was added, nor a Cargo feature: gpui's own
   Test support only.
 - `set_enabled`, the readers and the windows must be on one thread: the
   recorder is that thread's.
-- `gpu` answers `None` until the renderer publishes.
+- A frame's GPU time runs from its first batch to its present: clearing the
+  target and the uploads before its first batch are not timed, and what
+  follows its last batch until the present (a partial redraw's copy into
+  the window's buffer) counts to its last batch's kind. Other is only what
+  the timestamps could not split.
+- The passes' boundaries are estimates: the GPU overlaps a draw with the
+  next. A frame's total is exact.
+- Text includes the monochrome icons (SVGs), which share the glyphs' atlas.
+  Glass drawn inside a scroll layer's tile counts to glass, the rest of the
+  tile to scroll layers.
+- A frame drawn and not presented on a window (a `render_to_image`, a draw
+  that failed) counts into that window's next frame: only another window's
+  note ends it.
+- A frame is read only once three more are drawn, so a window that stops
+  drawing keeps its last three frames unread until it draws again.
+- The census leaves out the partial redraw's canvas, the swap chains of
+  GPUI's composition surfaces above the window's own, the rounded clip
+  textures, dynamic textures, the instance buffers and the driver's padding:
+  the app's Other holds them.
+- On WARP the GPU's times are the processor's and its memory is RAM
+  (`GpuSample::software`).
+- `presenting` and a report published on a real window's present were read,
+  not run: the tests drive the timer's own present offscreen, without a
+  window or a swap chain.
 
 ## Tests
 
@@ -1666,9 +1785,11 @@ GPU's numbers. No crate was added, nor a Cargo feature: gpui's own
   frames kept add up to `Window::layout_stats` over them, and `counters`
   gives the same numbers; a window keeps its last 240 frames; a present is
   timed and given to the frame before it, and one with no frame before it
-  counts on its own; a renderer's GPU numbers go to the window whose atlas
-  they name, replace the last and go with the window, and nothing is kept
-  off; a part's own time leaves out the parts in it and the layout solve in
+  counts on its own; a renderer's reports add up for the window whose atlas
+  they name (frames, drops, passes, presents and their waits summed, its
+  last 240 frames kept in order, the memory replaced only when counted) and
+  go with the window, and nothing is kept off; the glass passes and every
+  pass add up; a part's own time leaves out the parts in it and the layout solve in
   it (an outer part spending 2 ms of its own around an erased inner part
   holding a list whose rows' measurements take 1 ms each in the layout
   solve: the two parts and the layout come to no more than the frame's
@@ -1682,6 +1803,32 @@ GPU's numbers. No crate was added, nor a Cargo feature: gpui's own
   wrapped once or twice, erased first or not; off, an erased part around an
   element erased first is that same allocation, where on it takes a slot of
   its own.
+- Performance monitor, the renderer: `cargo test -p gpui_windows --lib
+  bisim::monitor`, offscreen on WARP and on each hardware adapter of the
+  machine (here an RTX 3080 Ti and an Intel UHD 770), the monitor forced on
+  for the test's thread alone (other tests draw on other threads at the same
+  time). A frame read three frames after its present, with its shapes, text
+  and pictures each timed and nothing dropped, and every frame after read in
+  turn; the pre-pass opening the frame as shapes; a frame read before the GPU
+  had it dropped and counted, never read as nothing (WARP and NVIDIA's
+  driver give not ready at once; Intel's had finished it, and it is read
+  whole); without a device, a clock or timestamp not ready or failed, a
+  disjoint clock, no frequency and timestamps going back each dropping the
+  frame, and spans counted to their kinds at the clock's frequency; at most
+  33 queries a frame, the rest of a frame past its last timestamp but one
+  counted as other, and four times as many for the ring; off, no ring and no
+  query, and turned off, every query freed at the next present (only the
+  test's own reference left) and a frame left open ended; the timer on a
+  second device making its ring again, its open frame ended and its frames
+  in flight counted dropped, then read there as before; a frame drawn and
+  never presented ended by another window's first note on the same device,
+  its owner dropping it and nothing left open; glass timed in its capture,
+  blur and composite; the census at the first present (the atlas's first
+  glyph and picture textures, 1 MiB and 4 MiB, glass's textures, no surfaces
+  offscreen), not again within a second, with the adapter's id and the
+  software flag on WARP alone; a rounded clip group's content, drawn without
+  the depth buffer, timed as shapes and not as a scroll layer; and the open
+  frame known by the window's `atlas_key`.
 - `cargo run --release --example bisim_run_size -p gpui`: messages as Bisim
   draws them, each before (every run at the text's size) and with inline
   code at 0.85 and the edited mark at 0.67, a wrapped one with every caret

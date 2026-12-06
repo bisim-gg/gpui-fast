@@ -16,8 +16,10 @@
 //!   time, the time of the parts inside it and of the layout solve taken
 //!   out (see [`part`]), from the window's first frame that times its
 //!   layout solve;
-//! - for each window, the last numbers its renderer published about the GPU
-//!   ([`publish_gpu`], [`gpu`]).
+//! - for each window, what its renderer reported about the GPU at each present
+//!   ([`publish_gpu`]): totals since the monitor turned on with the memory it
+//!   holds ([`gpu`]), and its last [`FRAMES`] frames timed on the GPU
+//!   ([`gpu_frames`]).
 //!
 //! The layout solve and text shaping are timed only in a window whose
 //! timing switches are on (`LayoutRetention::timed`, `LineShaping::shape_timed`).
@@ -92,6 +94,7 @@ pub fn set_enabled(on: bool) {
 }
 
 /// Whether the monitor is on.
+#[inline]
 pub fn enabled() -> bool {
     ON.load(Ordering::Relaxed)
 }
@@ -307,27 +310,64 @@ pub fn parts(window: WindowId) -> Vec<PartTime> {
     })
 }
 
-/// The GPU time of a window's frames, by kind of batch.
+/// The GPU time of a window's frames, by kind of work: one frame's
+/// ([`gpu_frames`]) or the frames' summed ([`GpuSample::passes`]).
+///
+/// The renderer notes the kind of each batch as it draws it and reads the
+/// GPU's clock only where the kind changes, so the time between two readings
+/// is the kind's: an estimate, as the GPU overlaps one draw with the next.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GpuPasses {
     /// Quads, shadows, paths and the opaque pre-pass.
     pub shapes: Duration,
-    /// Monochrome and subpixel glyphs, and underlines.
+    /// Monochrome and subpixel glyphs, underlines, and the monochrome icons
+    /// (SVGs) that share the glyphs' atlas.
     pub text: Duration,
     /// Other polychrome sprites: pictures, colour emoji.
     pub pictures: Duration,
     /// Rasterizing scroll layers' tiles and compositing them.
     pub scroll_layers: Duration,
-    /// Glass: capture, blur and composite.
-    pub glass: Duration,
-    /// What no batch took: before the first and after the last.
+    /// Glass copying the backdrop it reads out of the target.
+    pub glass_capture: Duration,
+    /// Glass shrinking and blurring the backdrop it read.
+    pub glass_blur: Duration,
+    /// Glass drawing its material over the backdrop.
+    pub glass_composite: Duration,
+    /// What the renderer could not split by kind: a frame whose kind changed
+    /// more often than it has clock readings for counts the rest of its work
+    /// here.
     pub other: Duration,
 }
 
-/// The GPU memory a window's renderer holds, in bytes, by owner.
+impl GpuPasses {
+    /// The glass passes together.
+    pub fn glass(&self) -> Duration {
+        self.glass_capture + self.glass_blur + self.glass_composite
+    }
+
+    /// Every pass: the frame's time on the GPU, from its first batch to its
+    /// present.
+    pub fn total(&self) -> Duration {
+        self.shapes + self.text + self.pictures + self.scroll_layers + self.glass() + self.other
+    }
+
+    fn add(&mut self, other: &GpuPasses) {
+        self.shapes += other.shapes;
+        self.text += other.text;
+        self.pictures += other.pictures;
+        self.scroll_layers += other.scroll_layers;
+        self.glass_capture += other.glass_capture;
+        self.glass_blur += other.glass_blur;
+        self.glass_composite += other.glass_composite;
+        self.other += other.other;
+    }
+}
+
+/// The GPU memory a window's renderer holds, in bytes, by owner: the size of
+/// each texture as created, without the driver's padding.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GpuMemory {
-    /// The monochrome and subpixel atlas textures.
+    /// The monochrome and subpixel atlas textures (glyphs and icons).
     pub text: u64,
     /// The polychrome atlas textures.
     pub pictures: u64,
@@ -339,23 +379,56 @@ pub struct GpuMemory {
     pub surfaces: u64,
 }
 
-/// What a window's renderer last published about the GPU. The renderer
-/// publishes totals since the monitor turned on, for the app to diff.
+impl GpuMemory {
+    /// Every owner.
+    pub fn total(&self) -> u64 {
+        self.text + self.pictures + self.scroll_layers + self.glass + self.surfaces
+    }
+}
+
+/// What a window's renderer has reported about the GPU since the monitor
+/// turned on: totals, for the app to diff, and the latest memory and
+/// adapter.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GpuSample {
     /// Frames timed on the GPU.
     pub frames: u64,
-    /// Frames whose times could not be read, and were dropped.
+    /// Frames whose times could not be read, and were dropped rather than
+    /// read as nothing: the GPU had not finished them three frames later, its
+    /// clock changed during them, or another window drew before they were
+    /// presented.
     pub dropped: u64,
-    /// The GPU time of the frames timed, summed.
-    pub time: Duration,
-    /// The same, by kind of batch.
+    /// The GPU time of the frames timed, by kind, summed.
     pub passes: GpuPasses,
-    /// The memory the renderer holds now.
+    /// Presents reported.
+    pub presents: u64,
+    /// The time those presents waited in the swap chain's present, summed.
+    pub present_wait: Duration,
+    /// The memory the renderer holds, counted at most once a second.
     pub memory: GpuMemory,
-    /// The adapter's locally unique id.
+    /// The adapter's locally unique id (its `LUID`: the high part in the
+    /// upper 32 bits, the low part in the lower).
     pub adapter_luid: u64,
-    /// Whether the adapter draws in software.
+    /// Whether the adapter draws in software (WARP): its GPU times are the
+    /// processor's, and its memory is RAM.
+    pub software: bool,
+}
+
+/// What a renderer reports at a present. See [`publish_gpu`].
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpuReport {
+    /// A frame timed on the GPU, read now, a few frames after it was drawn.
+    pub frame: Option<GpuPasses>,
+    /// Frames dropped since the last report.
+    pub dropped: u64,
+    /// The time this present waited in the swap chain's present.
+    pub present_wait: Duration,
+    /// The memory the renderer holds, when it counted it.
+    pub memory: Option<GpuMemory>,
+    /// See [`GpuSample::adapter_luid`].
+    pub adapter_luid: u64,
+    /// See [`GpuSample::software`].
     pub software: bool,
 }
 
@@ -366,11 +439,11 @@ pub fn atlas_key<T: ?Sized>(atlas: &Arc<T>) -> usize {
     Arc::as_ptr(atlas) as *const () as usize
 }
 
-/// Keeps `sample` for the window whose sprite atlas is known by `atlas_key`
-/// (see [`atlas_key`]), in place of the last one. For renderers: call it on
-/// the main thread while the monitor is on; off, it does nothing.
+/// Adds `report` to what is kept for the window whose sprite atlas is known
+/// by `atlas_key` (see [`atlas_key`]). For renderers: call it on the main
+/// thread at each present while the monitor is on; off, it does nothing.
 #[doc(hidden)]
-pub fn publish_gpu(atlas_key: usize, sample: GpuSample) {
+pub fn publish_gpu(atlas_key: usize, report: GpuReport) {
     if !ON.load(Ordering::Relaxed) {
         return;
     }
@@ -378,15 +451,27 @@ pub fn publish_gpu(atlas_key: usize, sample: GpuSample) {
         let Some(recorder) = recorder.as_mut() else {
             return;
         };
-        match recorder.gpu.iter_mut().find(|(key, _)| *key == atlas_key) {
-            Some((_, kept)) => *kept = sample,
-            None => recorder.gpu.push((atlas_key, sample)),
-        }
+        let ix = match recorder
+            .gpu
+            .iter()
+            .position(|record| record.key == atlas_key)
+        {
+            Some(ix) => ix,
+            None => {
+                recorder.gpu.push(GpuRecord {
+                    key: atlas_key,
+                    sample: GpuSample::default(),
+                    frames: VecDeque::new(),
+                });
+                recorder.gpu.len() - 1
+            }
+        };
+        recorder.gpu[ix].add(report);
     });
 }
 
-/// What a window's renderer last published about the GPU, if it has since
-/// the monitor turned on.
+/// What a window's renderer has reported about the GPU, if it has since the
+/// monitor turned on.
 pub fn gpu(window: &Window) -> Option<GpuSample> {
     let key = atlas_key(&window.sprite_atlas);
     RECORDER.with_borrow(|recorder| {
@@ -394,17 +479,62 @@ pub fn gpu(window: &Window) -> Option<GpuSample> {
         recorder
             .gpu
             .iter()
-            .find(|(kept, _)| *kept == key)
-            .map(|(_, sample)| *sample)
+            .find(|record| record.key == key)
+            .map(|record| record.sample)
     })
+}
+
+/// The last frames of a window timed on the GPU, oldest first, at most
+/// [`FRAMES`]. Each is read a few frames after it was drawn; a frame dropped
+/// ([`GpuSample::dropped`]) is not among them.
+pub fn gpu_frames(window: &Window) -> Vec<GpuPasses> {
+    let key = atlas_key(&window.sprite_atlas);
+    RECORDER.with_borrow(|recorder| {
+        recorder
+            .as_ref()
+            .and_then(|recorder| recorder.gpu.iter().find(|record| record.key == key))
+            .map_or_else(Vec::new, |record| record.frames.iter().copied().collect())
+    })
+}
+
+/// What a window's renderer has reported, by the key of its atlas.
+struct GpuRecord {
+    key: usize,
+    sample: GpuSample,
+    frames: VecDeque<GpuPasses>,
+}
+
+impl GpuRecord {
+    fn add(&mut self, report: GpuReport) {
+        let sample = &mut self.sample;
+        sample.presents += 1;
+        sample.present_wait += report.present_wait;
+        sample.dropped += report.dropped;
+        if let Some(memory) = report.memory {
+            sample.memory = memory;
+        }
+        sample.adapter_luid = report.adapter_luid;
+        sample.software = report.software;
+        if let Some(frame) = report.frame {
+            sample.frames += 1;
+            sample.passes.add(&frame);
+            if self.frames.capacity() == 0 {
+                self.frames.reserve_exact(FRAMES);
+            }
+            if self.frames.len() == FRAMES {
+                self.frames.pop_front();
+            }
+            self.frames.push_back(frame);
+        }
+    }
 }
 
 /// Everything the monitor keeps while it is on.
 #[derive(Default)]
 struct Recorder {
     windows: Vec<WindowRecord>,
-    /// What each window's renderer published, by the key of its atlas.
-    gpu: Vec<(usize, GpuSample)>,
+    /// What each window's renderer reported, by the key of its atlas.
+    gpu: Vec<GpuRecord>,
     /// The parts being timed, innermost last. See [`part`].
     open: Vec<Open>,
 }
@@ -435,13 +565,13 @@ impl Recorder {
             .retain(|record| cx.windows.contains_key(record.window));
         if self.gpu.len() > cx.windows.len() {
             let current = atlas_key(&window.sprite_atlas);
-            self.gpu.retain(|(key, _)| {
-                *key == current
+            self.gpu.retain(|record| {
+                record.key == current
                     || cx
                         .windows
                         .values()
                         .flatten()
-                        .any(|other| atlas_key(&other.sprite_atlas) == *key)
+                        .any(|other| atlas_key(&other.sprite_atlas) == record.key)
             });
         }
     }
