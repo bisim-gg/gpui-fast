@@ -2031,15 +2031,16 @@ reports both at each present, while the monitor is on.
 - Smooth wheel: a pointer moving over a gliding div's content still has
   the div's layer painted again before each move until the policy demotes
   it, as under `Instant` (see [Smooth wheel scrolling](#smooth-wheel-scrolling)).
-- Smooth wheel: a fast glide toward the end of a `list` whose rows that way
-  were not all measured when its notch came has no bound that way and is
-  not bound for the end (`ListBounds`, `to_end`), so when the end is
+- Smooth wheel: a fast glide toward either end of a `list` whose rows that
+  way were not all measured when its notch came has no bound that way
+  (`ListBounds`: the end's needs `exact_down`, the start's `exact_up`,
+  unless the notch turns the glide around), and is not bound for the end
+  either (`to_end` is decided at the notch alone), so when that end is
   measured mid-glide with the target still past it, the glide stops there
-  at speed, without the soft carry into an
-  edge (`T_EDGE`) that "Edges are reached softly" describes. Read from the
-  code; not seen on screen. Bringing the target to the end once it is
-  measured, with that carry, changes how a fling ends, so it waits for a
-  look on screen.
+  at speed, without the soft carry into an edge (`T_EDGE`) that "Edges are
+  reached softly" describes. Read from the code; not seen on screen.
+  Bringing the target to that end once it is measured, with that carry,
+  changes how a fling ends, so it waits for a look on screen.
 - Smooth wheel: in Bisim's app, frames of a glide over the message list
   took 4.6 to 5.8 ms at the 99th percentile, against a budget of 3.5 ms,
   measured while the machine was under load. Not measured idle, at 60 Hz,
