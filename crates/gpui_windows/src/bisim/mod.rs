@@ -6,11 +6,14 @@
 //! wrapping run on the real shaper. A change of the lines a wheel notch
 //! scrolls is read when Windows announces it (`wheel_settings`). While the
 //! performance monitor is on, each frame is timed on the GPU by kind of work
-//! and the renderer's GPU memory counted (`monitor`).
+//! and the renderer's GPU memory counted (`monitor`). A key-down names its
+//! physical key where its keystroke does not tell it apart, the number
+//! pad's keys among them (`keys`, for `gpui::bisim_keys`).
 //! Everything Bisim changes in gpui-fast is listed in `docs/bisim.md`.
 
 pub(crate) mod app_fonts;
 pub(crate) mod glass;
+pub(crate) mod keys;
 pub(crate) mod monitor;
 pub(crate) mod run_size;
 pub(crate) mod shape;

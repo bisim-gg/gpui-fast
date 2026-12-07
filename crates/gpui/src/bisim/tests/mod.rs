@@ -5,6 +5,7 @@ mod direction;
 mod frame_clock;
 mod glass;
 mod glide;
+mod keys;
 mod monitor;
 mod reorder;
 mod run_size;

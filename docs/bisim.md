@@ -1,4 +1,4 @@
-# Bisim's changes: right-to-left text, layout and fonts, run sizes, glass, the smooth wheel, and the performance monitor
+# Bisim's changes: right-to-left text, layout and fonts, run sizes, glass, the smooth wheel, the performance monitor, and keystroke details
 
 Bisim (بی‌سیم) is a chat app whose first language is Persian. Its fork of
 gpui-fast adds what GPUI lacks for that: bidirectional text (Unicode UAX #9)
@@ -12,7 +12,9 @@ a mouse wheel that glides, on Bisim's own motion model, Bisim Glide;
 see [Smooth wheel scrolling](#smooth-wheel-scrolling); and the core of a
 performance monitor an app shows in a window of its own, what each
 window's frames and each part of the app cost; see
-[Performance monitor](#performance-monitor). It follows
+[Performance monitor](#performance-monitor); and what a keystroke event
+tells of the key press behind it, for an app that records shortcuts as a
+browser does; see [Keystroke details](#keystroke-details). It follows
 gpui-fast's own rule for `fast/` (`docs/upstream-sync.md`): Bisim's code
 lives in `crates/<crate>/src/bisim/`, one file per topic, and files we
 share with upstream only call into it, naming it by its full path
@@ -240,6 +242,10 @@ prints Persian test strings, which the console's code page cannot.
   motion model, each frame showing where the glide is when the frame is on
   screen. Wheel acceleration is a second global, off by default. See
   [Smooth wheel scrolling](#smooth-wheel-scrolling).
+- **Keystroke details** (`bisim::keys`, ours, exported as
+  `gpui::bisim_keys`): `KeystrokeEvent`, what keystroke interceptors and
+  observers get, gains `is_held`, `prefer_character_input` and
+  `physical_key`. See [Keystroke details](#keystroke-details).
 
 ## New public API
 
@@ -299,11 +305,19 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
   `total`) and
   `frame_memory` (`FrameMemory`, with `total`). Hidden from the docs, for renderer crates: `publish_gpu`, `GpuReport` and
   `atlas_key`. See [Performance monitor](#performance-monitor).
+- `KeystrokeEvent::is_held: bool`, `KeystrokeEvent::prefer_character_input:
+  bool` and `KeystrokeEvent::physical_key: Option<SharedString>`, and the
+  module `gpui::bisim_keys` (`bisim::keys`), whose notes name the physical
+  keys, with `with_physical_key` for platform crates. See
+  [Keystroke details](#keystroke-details).
 
 `LineLayout`, `ShapedRun` and `ShapedGlyph` keep upstream's fields: GPUI Kit
 builds them with exhaustive struct literals (`tab_stops.rs`, `inline.rs`), so
 a new field there would break it; what Bisim keeps about a line lives beside
-it (`bisim::line_notes`). `TextStyle` and `Style` gained fields; GPUI Kit
+it (`bisim::line_notes`). `KeyDownEvent` and `Keystroke` keep upstream's
+fields for the same reason (GPUI Kit's tests build key-downs with
+exhaustive literals); `KeystrokeEvent` gained three, and neither GPUI Kit
+nor Bisim's app builds one. `TextStyle` and `Style` gained fields; GPUI Kit
 builds those with `..Default::default()` only. GPUI Kit 0.11.0 compiles
 against this branch with its `gpui-fast` feature.
 
@@ -362,14 +376,18 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui_windows/src/directx_renderer.rs` | `present` holds the guard `bisim::monitor::presenting` from its first line | ends the frame's GPU timing, reads the frame three back (one not finished then is read as the next frame begins), counts the GPU memory when due, and reports it after the swap chain's present with that call's time and the main thread's cycles in it |
 | `crates/gpui_windows/src/directx_atlas.rs` | `DirectXAtlasTextures`' three texture lists, `DirectXAtlasTexture`, and its `bytes_per_pixel` and `allocator` are `pub(crate)` | the monitor counts the atlas's texture bytes |
 | `crates/gpui_windows/src/fast/layers/tile_cache.rs` | `TileCache`'s `tiles` and `pool`, `Tile` and its `texture`, `TileTexture::size` and `tile_bytes` are `pub(crate)` | the monitor counts the scroll layers' tile bytes |
+| `crates/gpui/src/app.rs`, keystroke details | `KeystrokeEvent::is_held`, `prefer_character_input` and `physical_key`, each documented by a link to `crate::bisim_keys` | what a keystroke tells of its key press |
+| `crates/gpui/src/window.rs`, keystroke details | `dispatch_key_event` reads the key press's details once (`bisim::keys::KeyFacts::of`, a `bisim_key` local) and hands them on: a `bisim_key` parameter of `dispatch_keystroke_interceptors`, `dispatch_keystroke_observers` and `finish_dispatch_key_event`, and three field lines in each `KeystrokeEvent` literal; `replay_pending_input` hands on `KeyFacts::default()` | interceptors and observers get the key-down's held flag and preference, and the physical key its platform named |
+| `crates/gpui/src/gpui.rs`, keystroke details | `pub use bisim::keys as bisim_keys;` | public API |
+| `crates/gpui_windows/src/events.rs`, keystroke details | `handle_keydown_msg` dispatches inside `gpui::bisim_keys::with_physical_key`, the key named by `bisim::keys::physical_key` (two lines in place of one) | the number pad's keys named on Windows |
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
 
 New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
-`direction.rs`, `frame_clock.rs`, `glass.rs`, `glide.rs`, `line_notes.rs`,
+`direction.rs`, `frame_clock.rs`, `glass.rs`, `glide.rs`, `keys.rs`, `line_notes.rs`,
 `monitor.rs`, `reorder.rs`, `run_size.rs`, `smooth_scroll.rs`, `text_direction.rs`,
 `text_hit.rs`, `tooltip.rs`, `tests/`),
 `crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `glass/mod.rs`,
-`glass/glass.hlsl`, `glass/tests.rs`, `monitor.rs`, `monitor/tests.rs`,
+`glass/glass.hlsl`, `glass/tests.rs`, `keys.rs`, `monitor.rs`, `monitor/tests.rs`,
 `run_size.rs`, `shape.rs`, `wheel_settings.rs`),
 `crates/gpui/examples/bisim_rtl.rs`, `crates/gpui/examples/bisim_glass.rs`,
 `crates/gpui/examples/bisim_run_size.rs` and this page. No crate was added
@@ -1684,6 +1702,56 @@ reports both at each present, while the monitor is on.
   bound (a spinning thread's share of the counter's ticks depends on what
   else runs).
 
+## Keystroke details
+
+An app that records shortcuts as a browser does reads three things a
+keystroke does not carry: whether the key is held down
+(`KeyboardEvent.repeat`), whether it is a dead key (`key` is `Dead`), and
+the physical key (`KeyboardEvent.code`). Bisim's app ignores a held
+combination's repeats (it ran its action again and again), lets a dead key
+pressed with nothing focused compose with the next key instead of typing
+its bare accent, and records the number pad's keys as the web does
+(Windows hands `*` on the number pad over as the character, which read as
+Shift and 8). So `KeystrokeEvent` gains:
+
+- **`is_held`**: the key is held down and this is the platform's repeat of
+  it, copied from `KeyDownEvent::is_held`.
+- **`prefer_character_input`**: the platform prefers character input for
+  the key, copied from `KeyDownEvent::prefer_character_input`. On Windows
+  that is a dead key (`ToUnicode` answers below zero) or a key whose
+  modifiers type a character (AltGr); with no Ctrl, Alt or Win held, only a
+  dead key. `input_preference` stays as it was: it says what the dispatch
+  did, which also depends on whether the focused element takes text.
+- **`physical_key`**: the physical key, where the keystroke's `key` does
+  not tell it apart. Windows hands the number pad's keys over as the
+  characters they type (`8`, `*`) or, with Num Lock off, as the keys they
+  stand for (`up`, `home`), so `gpui_windows` names them: `numpad0` to
+  `numpad9`, `numpaddecimal`, `numpadadd`, `numpadsubtract`,
+  `numpadmultiply`, `numpaddivide` and `numpadenter`, told apart by the
+  virtual key and, where the number pad shares one with another key (the
+  arrows, Insert, Delete, Home, End, Page Up and Page Down, Enter), by the
+  extended-key flag, which Windows sets for those beside the number pad
+  and for its Enter. Input sent without that flag (a tool that posts
+  `WM_KEYDOWN` for an arrow without bit 24) reads as the number pad's.
+  `capslock`, `printscreen` and `pause` name those keys for a key-down
+  dispatched for them. Other platforms leave it `None`.
+
+The first two come from the key-down. The physical key does not travel on
+`KeyDownEvent`, whose fields every platform and GPUI Kit's tests fill with
+exhaustive literals: the platform names it around its dispatch
+(`with_physical_key`, a thread-local holding the name with the key-down's
+keystroke, put back as the dispatch returns), and the window takes it as it
+starts dispatching the key-down of that keystroke. Input the window
+dispatches before it (input queued while the app was borrowed,
+`fast::misc::reentrant_window`, goes first) and a key-down dispatched while
+it is handled (a simulated one) get none.
+A keystroke that is not a key-down's (a lone modifier pressed and
+released, a pending keystroke replayed after its timeout or a mismatch)
+has all three at their defaults. Nothing else changes: keystrokes, key
+events and their dispatch are as they were, so an app that reads none of
+the three behaves as before; code that builds a `KeystrokeEvent` itself
+fills them.
+
 ## Tests
 
 - `cargo test -p gpui --features test-support --lib bisim`: caret stops,
@@ -2006,9 +2074,29 @@ reports both at each present, while the monitor is on.
   path an input that shapes its own line takes.
 - `bisim_glass`, `bisim_run_size` and `bisim_rtl` set `TextStart::Paragraph`,
   as Bisim's app does, so their paragraphs start on their own side.
+- Keystroke details: `cargo test -p gpui --features test-support --lib
+  bisim::tests::keys`: a key-down's held flag, its preference for
+  character input and the physical key its platform named reach every
+  interceptor and observer; a named key goes to the one key-down it was
+  named for, not to a queued key-down dispatched before it, another
+  dispatched inside it, nor one after; a lone
+  modifier's keystroke carries none of the three. `cargo test -p
+  gpui_windows --lib bisim::keys`: the number pad named by virtual key with
+  Num Lock on and, by the extended-key flag, with it off; the arrows and
+  the keys above them, the main Enter, digits, letters and function keys
+  not named; the three lock keys named.
 
 ## Known gaps
 
+- Keystroke details: only Windows names a physical key, and only the
+  number pad's keys and the three lock keys. A key-down deferred because
+  the app was borrowed when Windows sent it (`fast::misc::reentrant_window`)
+  is dispatched later, without its physical key; a queued key-down of the
+  same keystroke dispatched just before the named one (the row's 8 before
+  the pad's) would take it. What a person pressing keys gives was not seen:
+  a real dead key and the key after it, the number pad with Num Lock off,
+  and Shift with the number pad (Windows is said to hand it over as with
+  Num Lock off, Shift released, so `modifiers.shift` may be clear).
 - Smooth wheel: `ListState::reset`, `scroll_to_end`, `set_follow_mode`,
   `scroll_to_reveal_item` and `set_offset_from_scrollbar` leave where the
   list goes to its next layout, so a notch dispatched after one of them and

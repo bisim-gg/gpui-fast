@@ -3726,6 +3726,13 @@ pub struct KeystrokeEvent {
 
     /// The context stack at the time
     pub context_stack: Vec<KeyContext>,
+
+    /// Whether the key is held down and this is its repeat ([`crate::bisim_keys`]).
+    pub is_held: bool,
+    /// Whether the platform prefers character input for the key ([`crate::bisim_keys`]).
+    pub prefer_character_input: bool,
+    /// The physical key where `keystroke.key` does not tell it apart ([`crate::bisim_keys`]).
+    pub physical_key: Option<SharedString>,
 }
 
 struct NullHttpClient;

@@ -2965,6 +2965,7 @@ impl Window {
         input_preference: InputPreference,
         action: Option<&dyn Action>,
         context_stack: Vec<KeyContext>,
+        bisim_key: &crate::bisim::keys::KeyFacts,
         cx: &mut App,
     ) {
         cx.keystroke_observers.clone().retain(move |callback| {
@@ -2974,6 +2975,9 @@ impl Window {
                     input_preference,
                     action: action.map(|action| action.boxed_clone()),
                     context_stack: context_stack.clone(),
+                    is_held: bisim_key.is_held,
+                    prefer_character_input: bisim_key.prefer_character_input,
+                    physical_key: bisim_key.physical_key.clone(),
                 },
                 self,
                 cx,
@@ -2986,6 +2990,7 @@ impl Window {
         keystroke: &Keystroke,
         input_preference: InputPreference,
         context_stack: Vec<KeyContext>,
+        bisim_key: &crate::bisim::keys::KeyFacts,
         cx: &mut App,
     ) {
         cx.keystroke_interceptors.clone().retain(move |callback| {
@@ -2995,6 +3000,9 @@ impl Window {
                     input_preference,
                     action: None,
                     context_stack: context_stack.clone(),
+                    is_held: bisim_key.is_held,
+                    prefer_character_input: bisim_key.prefer_character_input,
+                    physical_key: bisim_key.physical_key.clone(),
                 },
                 self,
                 cx,
@@ -6633,6 +6641,7 @@ impl Window {
 
         let node_id = self.focus_node_id_in_rendered_frame(self.focus);
         let dispatch_path = self.rendered_frame.dispatch_tree.dispatch_path(node_id);
+        let bisim_key = crate::bisim::keys::KeyFacts::of(event);
 
         let mut keystroke: Option<Keystroke> = None;
 
@@ -6686,6 +6695,7 @@ impl Window {
                 InputPreference::KeyBindings,
                 dispatch_path,
                 self.context_stack(),
+                &bisim_key,
                 cx,
             );
             return;
@@ -6698,6 +6708,7 @@ impl Window {
             &keystroke,
             input_preference,
             self.context_stack(),
+            &bisim_key,
             cx,
         );
         if !cx.propagate_event {
@@ -6707,6 +6718,7 @@ impl Window {
                 input_preference,
                 dispatch_path,
                 self.context_stack(),
+                &bisim_key,
                 cx,
             );
             return;
@@ -6779,6 +6791,7 @@ impl Window {
                         input_preference,
                         Some(binding.action.as_ref()),
                         match_result.context_stack,
+                        &bisim_key,
                         cx,
                     );
                     self.pending_input_changed(cx);
@@ -6793,6 +6806,7 @@ impl Window {
             input_preference,
             dispatch_path,
             match_result.context_stack,
+            &bisim_key,
             cx,
         );
         self.pending_input_changed(cx);
@@ -6853,6 +6867,7 @@ impl Window {
         input_preference: InputPreference,
         dispatch_path: SmallVec<[DispatchNodeId; 32]>,
         context_stack: Vec<KeyContext>,
+        bisim_key: &crate::bisim::keys::KeyFacts,
         cx: &mut App,
     ) {
         self.dispatch_key_down_up_event(event, &dispatch_path, cx);
@@ -6866,7 +6881,14 @@ impl Window {
         }
 
         if let Some(keystroke) = recognized_keystroke {
-            self.dispatch_keystroke_observers(keystroke, input_preference, None, context_stack, cx);
+            self.dispatch_keystroke_observers(
+                keystroke,
+                input_preference,
+                None,
+                context_stack,
+                bisim_key,
+                cx,
+            );
         }
     }
 
@@ -7073,6 +7095,7 @@ impl Window {
                         InputPreference::KeyBindings,
                         Some(binding.action.as_ref()),
                         Vec::default(),
+                        &crate::bisim::keys::KeyFacts::default(),
                         cx,
                     );
                     continue 'replay;

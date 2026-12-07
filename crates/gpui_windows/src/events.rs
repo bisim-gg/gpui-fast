@@ -441,7 +441,8 @@ impl WindowsWindowInner {
             return Some(1);
         };
 
-        let handled = !func(input).propagate;
+        let bisim_key = crate::bisim::keys::physical_key(VIRTUAL_KEY(wparam.loword()), lparam);
+        let handled = !gpui::bisim_keys::with_physical_key(bisim_key, input, &mut *func).propagate;
 
         self.state.callbacks.input.set(Some(func));
 
