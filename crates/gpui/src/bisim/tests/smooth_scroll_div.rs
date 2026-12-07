@@ -42,9 +42,13 @@ struct Page {
     shown: bool,
     /// How many wheel events a listener in the capture phase heard.
     heard: Rc<Cell<usize>>,
-    /// A wheel listener beside the area as GPUI Kit's scrollbar has one,
-    /// which notifies the view when the offset moved since it last looked.
+    /// A wheel listener beside the area that notifies the view when the
+    /// offset moved since it last looked, as GPUI Kit's scrollbar's does.
     scrollbar: bool,
+    /// Whether that listener also looks each time it is prepainted, as
+    /// GPUI Kit's scrollbar does (`last_scroll_offset`), and not only as a
+    /// wheel event is dispatched.
+    resync: bool,
     seen: Rc<Cell<Point<Pixels>>>,
     /// Whether each row has a hitbox, and tells `clicked` when the mouse
     /// goes down on it.
@@ -58,8 +62,14 @@ impl Render for Page {
         let scrollbar = self
             .scrollbar
             .then(|| (self.handle.clone(), self.seen.clone()));
+        let resync =
+            (self.scrollbar && self.resync).then(|| (self.handle.clone(), self.seen.clone()));
         let listener = canvas(
-            |_, _, _| {},
+            move |_, _, _| {
+                if let Some((handle, seen)) = resync {
+                    seen.set(handle.offset());
+                }
+            },
             move |_, _, window, _| {
                 window.on_mouse_event(move |_: &ScrollEvent, phase, _, _| {
                     if phase == DispatchPhase::Capture {
@@ -153,6 +163,7 @@ struct Options {
     untracked: bool,
     horizontal: bool,
     scrollbar: bool,
+    resync: bool,
     clickable: bool,
 }
 
@@ -161,6 +172,7 @@ const SMOOTH: Options = Options {
     untracked: false,
     horizontal: false,
     scrollbar: false,
+    resync: false,
     clickable: false,
 };
 
@@ -191,6 +203,7 @@ impl Area {
                 shown: true,
                 heard,
                 scrollbar: options.scrollbar,
+                resync: options.resync,
                 seen: Rc::default(),
                 clickable: options.clickable,
                 clicked,
@@ -1089,13 +1102,18 @@ fn a_click_during_a_glide_reaches_the_row_drawn_under_it() {
 }
 
 /// A wheel listener beside the area that notifies its view when the offset
-/// moved since it last looked, as GPUI Kit's scrollbar does. A notch a glide
-/// takes does not move the offset as it is dispatched, so scroll layers do
-/// not credit that notify to the scroll and the frame repaints the layer.
-/// One notch costs that one frame; in a burst the repaints demote the layer
+/// moved since it last looked, looking only as a wheel event is dispatched.
+/// A notch a glide takes does not move the offset as it is dispatched, but
+/// the glide's steps since the last notch did, so scroll layers do not
+/// credit that notify to the scroll and the frame repaints the layer. One
+/// notch costs that one frame; in a burst the repaints demote the layer
 /// (when written, 3 of 18 frames composited for four notches, against 14
-/// without the listener). Prints the counts; checks that every frame draws
-/// what a window without layers draws and that each glide lands exactly.
+/// without the listener). A listener that also looks each time it is
+/// prepainted, as GPUI Kit's scrollbar does, finds no change at the next
+/// notch (each step writes the offset before its frame is drawn), and
+/// composites as many frames as no listener. Prints the counts; checks that
+/// every frame draws what a window without layers draws and that each glide
+/// lands exactly.
 #[test]
 fn a_scrollbar_listening_to_the_wheel_during_a_glide() {
     if !crate::fast::layers::COMPILED {
@@ -1105,11 +1123,18 @@ fn a_scrollbar_listening_to_the_wheel_during_a_glide() {
         scrollbar: true,
         ..SMOOTH
     };
+    let resyncing = Options {
+        resync: true,
+        ..scrollbar
+    };
+    let mut counts = Vec::new();
     for (options, glides, burst) in [
         (SMOOTH, 2, &[0][..]),
         (scrollbar, 2, &[0][..]),
+        (resyncing, 2, &[0][..]),
         (SMOOTH, 1, &[0, 3, 6, 9][..]),
         (scrollbar, 1, &[0, 3, 6, 9][..]),
+        (resyncing, 1, &[0, 3, 6, 9][..]),
     ] {
         let mut cx = TestAppContext::single();
         let composited = glide_on_layers(
@@ -1123,11 +1148,15 @@ fn a_scrollbar_listening_to_the_wheel_during_a_glide() {
         );
         let (frames, composited) = count(&composited);
         eprintln!(
-            "scrollbar {}, notches at frames {burst:?}: {composited} of {frames} frames composited",
-            options.scrollbar
+            "scrollbar {}, resync {}, notches at frames {burst:?}: {composited} of {frames} frames composited",
+            options.scrollbar, options.resync
         );
         assert!(frames >= 10);
+        counts.push((frames, composited));
     }
+    // The listener that looks as it is prepainted costs nothing.
+    assert_eq!(counts[2], counts[0]);
+    assert_eq!(counts[5], counts[3]);
 }
 
 /// With motion reduced, a notch moves the smooth wheel's distance at once,

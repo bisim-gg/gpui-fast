@@ -925,7 +925,10 @@ cx.set_global(gpui::WheelAcceleration::On);
   content can go, and a fast glide that an edge cuts short eases into it
   over at least 280 ms (sooner only when the edge is too close to reach
   that slowly without passing it), arriving with no speed: nothing passes
-  the edge or bounces back from it.
+  the edge or bounces back from it. In a `list` this holds where the rows
+  between the glide and the edge were measured when the notch came; a
+  fast glide toward an end the list has not measured yet stops at speed
+  when the end turns up (see [Known gaps](#known-gaps)).
 - **Frames land on the screen's refresh grid.** Each frame shows where the
   glide is when that frame reaches the screen, not when it is built, so
   the steps are even at 60, 144 or 240 Hz. On Windows the grid is the
@@ -1052,15 +1055,24 @@ same moves.
 
 **A known cost.** Scroll layers credit another wheel listener's notify to a
 scroll only when the container scrolled in that dispatch. A notch a glide
-takes does not move the offset as it is dispatched, so a listener that
-notifies when the offset moved since it last looked, as GPUI Kit's scrollbar
-does, makes the frame the notch lands in a change of content, which
-repaints the layer. For one notch that moves a repaint rather than adding
-one: in the test, 12 of 13 frames composite with the listener and without
-it, the one repaint without it being a later frame (by the policy's code, a
-scroll showing what the layer had not painted). A burst of notches demotes
-the layer (four notches three frames apart: 3 of 18 frames composited,
-against 14 without the listener). Not fixed yet.
+takes does not move the offset as it is dispatched, but the glide's steps
+since the last notch did. So a listener that looks at the offset only as a
+wheel event is dispatched, and notifies when it moved since it last looked,
+makes the frame the notch lands in a change of content, which repaints the
+layer. For one notch that moves a repaint rather than adding one: in the
+test, 12 of 13 frames composite with that listener and without it, the one
+repaint without it being a later frame (by the policy's code, a scroll
+showing what the layer had not painted). A burst of notches demotes the
+layer (four notches three frames apart: 3 of 18 frames composited, against
+14 without the listener). A listener that also looks each time it is
+prepainted does not pay this, as long as it is prepainted in each frame
+the glide steps in: a step writes the offset before its frame is drawn, so
+at the next notch the offset is the one it last saw, and it notifies
+nothing (in the test, 12 of 13 and 14 of 18 frames composited, as without
+a listener). GPUI Kit's scrollbar is such a listener: its prepaint takes
+the offset into `last_scroll_offset`, and its wheel listener notifies only
+when the offset differs from that (`crates/base/src/scrollbar.rs`). The
+cost stays for a listener that looks only at dispatch.
 
 **What ends a glide.** Anything else that writes the offset: the glide
 compares the cell with what it last wrote before each step, so a
@@ -1774,9 +1786,11 @@ reports both at each present, while the monitor is on.
   compositing the area's layer and drawing what a window without layers
   draws (at scales of 2 and 1.5, for a div and a `uniform_list`, each notch
   dispatched in the update of the frame after it, as a window draws them),
-  and the same with a wheel listener that notifies as GPUI Kit's scrollbar
-  does, whose counts it prints (see the cost under
-  [Smooth wheel scrolling](#smooth-wheel-scrolling)).
+  and the same with a wheel listener that notifies when the offset moved
+  since it looked at the last dispatch, and with one that also looks as it
+  is prepainted, as GPUI Kit's scrollbar does: it prints the counts, and
+  checks that the second composites as many frames as no listener (see the
+  cost under [Smooth wheel scrolling](#smooth-wheel-scrolling)).
   `smooth_scroll_list.rs` does the same for a `list` of rows the test gave
   heights: a notch frame by frame at 60 and 144 Hz (upstream's list moves
   60 px at once), the smooth wheel's distance, a whole page notch and four
@@ -2002,12 +2016,50 @@ reports both at each present, while the monitor is on.
   from where they put it.
 - Smooth wheel: the first frame after a pause is credited to a vblank by a
   margin measured at 140 Hz on one machine (`FIRST_FRAME_DRAW`); a new
-  trace with no doubled first step was not taken. Waking the next frame
-  after an early `DwmFlush` a whole interval later (`gpui_windows`'
+  trace with no doubled first step was not taken. The last check, a trace
+  of Bisim's app taken while the machine was under load, found 2 to 11
+  presents a run that repeated a period (a tick credited to the same vblank
+  as the one before it), where the same check had found none before the
+  last round of fixes, which brought this margin and the pointer fix
+  (`glide_bypasses`). It put them down to the margin; that was not
+  confirmed. Neither fix was seen on screen (the app's window was
+  offscreen): not the first frame after a pause, nor a list gliding under a
+  moving pointer. To check: `BISIM_SCROLL_TRACE` on an idle machine at 144
+  and 60 Hz. Waking the next
+  frame after an early `DwmFlush` a whole interval later (`gpui_windows`'
   `vsync.rs`, `fast/frame_schedule.rs`) is unchanged.
 - Smooth wheel: a pointer moving over a gliding div's content still has
   the div's layer painted again before each move until the policy demotes
   it, as under `Instant` (see [Smooth wheel scrolling](#smooth-wheel-scrolling)).
+- Smooth wheel: a fast glide (a quick spin, or a page notch) toward the end
+  of a `list` whose rows that way were not all measured when its notch came
+  has no bound that way and is not bound for the end (`ListBounds`,
+  `to_end`), so when the end is measured mid-glide with the target still
+  past it, the glide stops there at speed, without the soft carry into an
+  edge (`T_EDGE`) that "Edges are reached softly" describes. Read from the
+  code; not seen on screen. Bringing the target to the end once it is
+  measured, with that carry, changes how a fling ends, so it waits for a
+  look on screen.
+- Smooth wheel: in Bisim's app, frames of a glide over the message list
+  took 4.6 to 5.8 ms of main-thread work at the 99th percentile, against a
+  budget of 3.5 ms, measured while the machine was under load. Not measured
+  idle, at 60 Hz, at 150% scale or on a slow machine.
+- Smooth wheel: in Bisim's app, the conversation list and the Settings
+  pages were not seen compositing while they glide. Since an image
+  cache's lookup is asked through `fast::dependencies::query`, a glide over
+  the conversation list no longer repaints for content changes, but a short
+  list was only seen promoting its layer and repainting, and a long list
+  and the Settings pages were not traced again. The cause is not known.
+- Smooth wheel: only a mouse wheel glides. A scroll an app makes for a key
+  (arrow keys, Page Up, Page Down) moves at once, and so do the scrollers
+  GPUI Kit's `ScrollBounce` wraps, which take the wheel themselves; gliding
+  either was left for later.
+- Smooth wheel: a window that is not active draws at most one frame per
+  `inactive_frame_interval` (33 ms by default) unless input comes fast
+  enough to count as high-rate, and nothing in that throttle
+  (`inactive_without_high_rate_input` in `window.rs`) knows about a glide,
+  so a wheel over a window that is not active may glide at that rate. Read
+  from the code; not seen on screen.
 
 - For a wrapped line with right-to-left text, `WrappedLineLayout`'s
   `unwrapped_layout` is its rows laid end to end, each in visual order, and a
