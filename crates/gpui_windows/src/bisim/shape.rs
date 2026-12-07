@@ -68,7 +68,7 @@ pub(crate) fn note(
     description: &DWRITE_GLYPH_RUN_DESCRIPTION,
     right: f32,
 ) {
-    if glyph_run.bidiLevel % 2 == 0 || glyph_run.glyphCount == 0 || !shapeable(face) {
+    if glyph_run.bidiLevel.is_multiple_of(2) || glyph_run.glyphCount == 0 || !shapeable(face) {
         return;
     }
     let advances = if glyph_run.glyphAdvances.is_null() {

@@ -30,7 +30,7 @@ fn it_stays_inside_the_window() {
 fn upstreams_placement_stays_unless_the_app_asks_for_another() {
     use crate::bisim::tooltip::{TooltipPlacement, place as placed};
     use crate::{Bounds, TestAppContext};
-    let mut cx = TestAppContext::single();
+    let cx = TestAppContext::single();
     let upstream = Bounds::new(point(px(401.), px(301.)), size(px(80.), px(24.)));
     let (mouse, tooltip, viewport) = (point(px(400.), px(300.)), size(px(80.), px(24.)), size(px(1280.), px(800.)));
     cx.update(|cx| {
