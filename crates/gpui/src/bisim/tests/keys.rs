@@ -2,7 +2,8 @@
 //! key-down's held flag and its preference for character input, and the
 //! physical key its platform named, reach every interceptor and observer;
 //! a keystroke that is no key-down's carries none of them, and a named key
-//! goes to the one key-down it was named for.
+//! goes to the one key-down it was named for. Key-downs for the lock
+//! keys stay off until an app asks.
 
 use crate::bisim::keys::with_physical_key;
 use crate::{
@@ -144,4 +145,14 @@ fn a_keystroke_that_is_no_key_downs_carries_none(cx: &mut TestAppContext) {
     let expected = vec![("shift".to_string(), false, false, None)];
     assert_eq!(*intercepted.borrow(), expected);
     assert_eq!(*observed.borrow(), expected);
+}
+
+#[test]
+fn key_downs_for_the_lock_keys_are_off_until_an_app_asks() {
+    use crate::bisim::keys::{lock_key_downs, set_lock_key_downs};
+    assert!(!lock_key_downs());
+    set_lock_key_downs(true);
+    assert!(lock_key_downs());
+    set_lock_key_downs(false);
+    assert!(!lock_key_downs());
 }

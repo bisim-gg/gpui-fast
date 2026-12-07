@@ -434,7 +434,7 @@ impl WindowsWindowInner {
                 })
             },
         ) else {
-            return Some(1);
+            return crate::bisim::keys::lock_key_down(self, wparam, lparam);
         };
 
         let Some(mut func) = self.state.callbacks.input.take() else {
@@ -445,6 +445,7 @@ impl WindowsWindowInner {
         let handled = !gpui::bisim_keys::with_physical_key(bisim_key, input, &mut *func).propagate;
 
         self.state.callbacks.input.set(Some(func));
+        let handled = crate::bisim::keys::caps_lock_down(self, wparam, lparam) || handled;
 
         if handled { Some(0) } else { Some(1) }
     }

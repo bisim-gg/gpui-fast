@@ -245,7 +245,9 @@ prints Persian test strings, which the console's code page cannot.
 - **Keystroke details** (`bisim::keys`, ours, exported as
   `gpui::bisim_keys`): `KeystrokeEvent`, what keystroke interceptors and
   observers get, gains `is_held`, `prefer_character_input` and
-  `physical_key`. See [Keystroke details](#keystroke-details).
+  `physical_key`. Key-downs for Caps Lock, Print Screen and Pause, which
+  Windows' platform dispatches none of, only for an app that asks (opt-in,
+  Bisim's app does). See [Keystroke details](#keystroke-details).
 
 ## New public API
 
@@ -308,8 +310,9 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
 - `KeystrokeEvent::is_held: bool`, `KeystrokeEvent::prefer_character_input:
   bool` and `KeystrokeEvent::physical_key: Option<SharedString>`, and the
   module `gpui::bisim_keys` (`bisim::keys`), whose notes name the physical
-  keys, with `with_physical_key` for platform crates. See
-  [Keystroke details](#keystroke-details).
+  keys, with `with_physical_key` for platform crates, and
+  `set_lock_key_downs` (off by default) with `lock_key_downs`, for platform
+  crates. See [Keystroke details](#keystroke-details).
 
 `LineLayout`, `ShapedRun` and `ShapedGlyph` keep upstream's fields: GPUI Kit
 builds them with exhaustive struct literals (`tab_stops.rs`, `inline.rs`), so
@@ -379,7 +382,7 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/app.rs`, keystroke details | `KeystrokeEvent::is_held`, `prefer_character_input` and `physical_key`, each documented by a link to `crate::bisim_keys` | what a keystroke tells of its key press |
 | `crates/gpui/src/window.rs`, keystroke details | `dispatch_key_event` reads the key press's details once (`bisim::keys::KeyFacts::of`, a `bisim_key` local) and hands them on: a `bisim_key` parameter of `dispatch_keystroke_interceptors`, `dispatch_keystroke_observers` and `finish_dispatch_key_event`, and three field lines in each `KeystrokeEvent` literal; `replay_pending_input` hands on `KeyFacts::default()` | interceptors and observers get the key-down's held flag and preference, and the physical key its platform named |
 | `crates/gpui/src/gpui.rs`, keystroke details | `pub use bisim::keys as bisim_keys;` | public API |
-| `crates/gpui_windows/src/events.rs`, keystroke details | `handle_keydown_msg` dispatches inside `gpui::bisim_keys::with_physical_key`, the key named by `bisim::keys::physical_key` (two lines in place of one) | the number pad's keys named on Windows |
+| `crates/gpui_windows/src/events.rs`, keystroke details | `handle_keydown_msg` dispatches inside `gpui::bisim_keys::with_physical_key`, the key named by `bisim::keys::physical_key` (two lines in place of one); a key with no key-down returns `bisim::keys::lock_key_down` in place of `Some(1)`, and one line after the dispatch takes `bisim::keys::caps_lock_down` | the number pad's keys named on Windows; key-downs for Caps Lock, Print Screen and Pause for an app that asks |
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
 
 New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
@@ -1736,6 +1739,24 @@ Shift and 8). So `KeystrokeEvent` gains:
   `capslock`, `printscreen` and `pause` name those keys for a key-down
   dispatched for them. Other platforms leave it `None`.
 
+Windows' platform dispatches no key-down for Caps Lock (only a change of
+the modifiers, `capslock` in `ModifiersChangedEvent`), Print Screen or
+Pause (`MapVirtualKeyW` gives no character, so they get no key), where a
+browser's `keydown` has `CapsLock` and `Pause`. An app that wants them calls
+`gpui::bisim_keys::set_lock_key_downs(true)` (process-wide, off by
+default): `gpui_windows` then dispatches a key-down for each
+(`bisim::keys::lock_key_down`), its keystroke's `key` and its physical key
+the key's name (`capslock`, `printscreen`, `pause`), the modifiers held, no
+character, `is_held` from the message; Caps Lock's change of the modifiers
+is dispatched first, as before, and its key-down after it whether or not a
+handler took the change (`caps_lock_down`). A handler that takes one
+keeps Windows' default from running, as for any key. Off, nothing reaches a
+handler that did not before: such a key-down ends a pending multi-key
+binding and reaches every key handler, which an app written for upstream
+does not expect. Whether Windows sends a window Print Screen's key-down at
+all was not seen: its screenshot shortcut may take it and leave the window
+only the key-up. No key-down is made from a key-up.
+
 The first two come from the key-down. The physical key does not travel on
 `KeyDownEvent`, whose fields every platform and GPUI Kit's tests fill with
 exhaustive literals: the platform names it around its dispatch
@@ -1749,8 +1770,8 @@ A keystroke that is not a key-down's (a lone modifier pressed and
 released, a pending keystroke replayed after its timeout or a mismatch)
 has all three at their defaults. Nothing else changes: keystrokes, key
 events and their dispatch are as they were, so an app that reads none of
-the three behaves as before; code that builds a `KeystrokeEvent` itself
-fills them.
+the three and does not ask for the lock keys behaves as before; code that
+builds a `KeystrokeEvent` itself fills them.
 
 ## Tests
 
@@ -2080,16 +2101,21 @@ fills them.
   interceptor and observer; a named key goes to the one key-down it was
   named for, not to a queued key-down dispatched before it, another
   dispatched inside it, nor one after; a lone
-  modifier's keystroke carries none of the three. `cargo test -p
+  modifier's keystroke carries none of the three; the lock keys' key-downs
+  off until asked. `cargo test -p
   gpui_windows --lib bisim::keys`: the number pad named by virtual key with
   Num Lock on and, by the extended-key flag, with it off; the arrows and
   the keys above them, the main Enter, digits, letters and function keys
-  not named; the three lock keys named.
+  not named; the three lock keys named, and only they made key-downs of.
+  The key-downs themselves need a real window and a real key press: not
+  run.
 
 ## Known gaps
 
 - Keystroke details: only Windows names a physical key, and only the
-  number pad's keys and the three lock keys. A key-down deferred because
+  number pad's keys and the three lock keys. Asked for, a lock key's
+  key-down has no key-up; Ctrl and Pause is Windows' Break (`VK_CANCEL`),
+  not Pause. A key-down deferred because
   the app was borrowed when Windows sent it (`fast::misc::reentrant_window`)
   is dispatched later, without its physical key; a queued key-down of the
   same keystroke dispatched just before the named one (the row's 8 before

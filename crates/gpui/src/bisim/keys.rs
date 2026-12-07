@@ -19,6 +19,11 @@
 //!   name those keys when a key-down for them is dispatched at all. Only
 //!   Windows names a physical key; elsewhere it is `None`.
 //!
+//! The Windows platform dispatches no key-down for Caps Lock (a change of
+//! the modifiers' state only), Print Screen or Pause (no key). An app that
+//! wants them, as a browser's `keydown` has them, asks with
+//! [`set_lock_key_downs`]; nobody else gets them.
+//!
 //! The first two come from the [`KeyDownEvent`]. The physical key does not
 //! travel on the event, whose fields every platform and many tests fill: a
 //! platform names it for the key-down it dispatches through
@@ -27,8 +32,9 @@
 //! dispatches before it (queued while the app was busy) or while it is
 //! handled (a simulated key-down) gets none. A keystroke that is not a
 //! key-down's (a lone modifier pressed and released, a pending keystroke
-//! replayed) has none of the three. Nothing else changes: the keystroke, its dispatch and the
-//! events a platform sends stay as they were.
+//! replayed) has none of the three. Nothing else changes: the keystroke,
+//! its dispatch and the events a platform sends stay as they were, unless
+//! an app asks for the lock keys' key-downs.
 //!
 //! [`KeystrokeEvent`]: crate::KeystrokeEvent
 //! [`KeyDownEvent`]: crate::KeyDownEvent
@@ -37,6 +43,7 @@
 
 use std::any::Any;
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{KeyDownEvent, Keystroke, PlatformInput, SharedString};
 
@@ -69,6 +76,27 @@ pub fn with_physical_key<R>(
     };
     let _restore = Restore(PHYSICAL_KEY.replace(named));
     dispatch(input)
+}
+
+/// Whether an app asked for key-downs for Caps Lock, Print Screen and Pause.
+static LOCK_KEY_DOWNS: AtomicBool = AtomicBool::new(false);
+
+/// Asks for a key-down for Caps Lock, Print Screen and Pause where the
+/// platform otherwise dispatches none (Windows: Caps Lock only changes the
+/// modifiers' state, and the other two have no key). Each has the key's name
+/// (`capslock`, `printscreen`, `pause`) as its keystroke's `key` and as its
+/// physical key, the modifiers held, and no character; Caps Lock's change
+/// of the modifiers is still dispatched, before it. Off by default: such a
+/// key-down reaches every handler and ends a pending multi-key binding,
+/// which an app written for upstream does not expect. For the whole process.
+pub fn set_lock_key_downs(on: bool) {
+    LOCK_KEY_DOWNS.store(on, Ordering::Relaxed);
+}
+
+/// Whether an app asked for key-downs for Caps Lock, Print Screen and Pause
+/// ([`set_lock_key_downs`]). For platform crates.
+pub fn lock_key_downs() -> bool {
+    LOCK_KEY_DOWNS.load(Ordering::Relaxed)
 }
 
 /// What the key press behind a keystroke tells, beyond the keystroke.
