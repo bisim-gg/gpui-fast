@@ -2018,8 +2018,8 @@ reports both at each present, while the monitor is on.
   margin measured at 140 Hz on one machine (`FIRST_FRAME_DRAW`); a new
   trace with no doubled first step was not taken. The last check, a trace
   of Bisim's app taken while the machine was under load, found 2 to 11
-  presents a run that repeated a period (a tick credited to the same vblank
-  as the one before it), where the same check had found none before the
+  presents a run that repeated a period (as the trace's present times show
+  it), where the same check had found none before the
   last round of fixes, which brought this margin and the pointer fix
   (`glide_bypasses`). It put them down to the margin; that was not
   confirmed. Neither fix was seen on screen (the app's window was
@@ -2031,19 +2031,19 @@ reports both at each present, while the monitor is on.
 - Smooth wheel: a pointer moving over a gliding div's content still has
   the div's layer painted again before each move until the policy demotes
   it, as under `Instant` (see [Smooth wheel scrolling](#smooth-wheel-scrolling)).
-- Smooth wheel: a fast glide (a quick spin, or a page notch) toward the end
-  of a `list` whose rows that way were not all measured when its notch came
-  has no bound that way and is not bound for the end (`ListBounds`,
-  `to_end`), so when the end is measured mid-glide with the target still
-  past it, the glide stops there at speed, without the soft carry into an
+- Smooth wheel: a fast glide toward the end of a `list` whose rows that way
+  were not all measured when its notch came has no bound that way and is
+  not bound for the end (`ListBounds`, `to_end`), so when the end is
+  measured mid-glide with the target still past it, the glide stops there
+  at speed, without the soft carry into an
   edge (`T_EDGE`) that "Edges are reached softly" describes. Read from the
   code; not seen on screen. Bringing the target to the end once it is
   measured, with that carry, changes how a fling ends, so it waits for a
   look on screen.
 - Smooth wheel: in Bisim's app, frames of a glide over the message list
-  took 4.6 to 5.8 ms of main-thread work at the 99th percentile, against a
-  budget of 3.5 ms, measured while the machine was under load. Not measured
-  idle, at 60 Hz, at 150% scale or on a slow machine.
+  took 4.6 to 5.8 ms at the 99th percentile, against a budget of 3.5 ms,
+  measured while the machine was under load. Not measured idle, at 60 Hz,
+  at 150% scale or on a slow machine.
 - Smooth wheel: in Bisim's app, the conversation list and the Settings
   pages were not seen compositing while they glide. Since an image
   cache's lookup is asked through `fast::dependencies::query`, a glide over
@@ -2051,8 +2051,8 @@ reports both at each present, while the monitor is on.
   list was only seen promoting its layer and repainting, and a long list
   and the Settings pages were not traced again. The cause is not known.
 - Smooth wheel: only a mouse wheel glides. A scroll an app makes for a key
-  (arrow keys, Page Up, Page Down) moves at once, and so do the scrollers
-  GPUI Kit's `ScrollBounce` wraps, which take the wheel themselves; gliding
+  (arrow keys, Page Up, Page Down) does not, nor do the scrollers GPUI
+  Kit's `ScrollBounce` wraps, which take the wheel themselves; gliding
   either was left for later.
 - Smooth wheel: a window that is not active draws at most one frame per
   `inactive_frame_interval` (33 ms by default) unless input comes fast
