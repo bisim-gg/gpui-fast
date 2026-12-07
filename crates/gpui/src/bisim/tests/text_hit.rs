@@ -2,13 +2,16 @@
 //! aligned and reordered.
 
 use crate::bisim::bidi::wrap_logically;
+use crate::bisim::direction::TextStart;
 use crate::bisim::text_direction::TextDirection;
-use crate::bisim::text_hit::{Alignment, clickable_stretches, row_offset, set_alignment};
+use crate::bisim::text_hit::{
+    Alignment, alignment, clickable_stretches, note_alignment, row_offset, set_alignment,
+};
 use crate::{
     AnyWindowHandle, App, AppContext as _, Bounds, Context, CursorStyle, FontId, GlyphId,
-    InteractiveText, IntoElement, LineLayout, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, PlatformInput, Point, Render,
-    ShapedGlyph, ShapedRun, Styled as _, StyledText, TestAppContext, TextAlign, TextLayout,
+    InteractiveText, IntoElement, LayoutDirection, LineLayout, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, PlatformInput, Point,
+    Render, ShapedGlyph, ShapedRun, Styled as _, StyledText, TestAppContext, TextAlign, TextLayout,
     TextLayoutInner, Window, WindowHandle, WrapBoundary, WrappedLine, WrappedLineLayout, bounds,
     div, point, px, size,
 };
@@ -81,10 +84,19 @@ fn text_layout(line: WrappedLine, bounds: Bounds<Pixels>, row: Pixels) -> TextLa
 /// "אב גד הו": rows "אב ", "גד ", "הו" (30, 30 and 20px), in logical order.
 const HEBREW: &str = "אב גד הו";
 
+/// A text in a left-to-right window of an app that starts each paragraph on
+/// its own side (`TextStart::Paragraph`).
+fn paragraph_start() -> Alignment {
+    Alignment {
+        start: TextStart::Paragraph,
+        ..Alignment::default()
+    }
+}
+
 #[test]
 fn a_persian_paragraph_aligns_its_rows_right_in_a_left_to_right_window() {
     let line = rtl_line(HEBREW, Some(35.));
-    let alignment = Alignment::default();
+    let alignment = paragraph_start();
     assert_eq!(row_offset(alignment, &line, 0, px(200.)), px(170.));
     assert_eq!(row_offset(alignment, &line, 2, px(200.)), px(180.));
     // Forced left to right, it starts on the left.
@@ -102,6 +114,29 @@ fn a_persian_paragraph_aligns_its_rows_right_in_a_left_to_right_window() {
 }
 
 #[test]
+fn by_default_a_right_to_left_paragraph_aligns_its_rows_with_the_layout() {
+    let line = rtl_line(HEBREW, Some(35.));
+    // Upstream's start: the left in a left-to-right window.
+    let alignment = Alignment::default();
+    assert_eq!(row_offset(alignment, &line, 0, px(200.)), px(0.));
+    assert_eq!(row_offset(alignment, &line, 2, px(200.)), px(0.));
+    // The right in a right-to-left one.
+    let rtl = Alignment {
+        layout: LayoutDirection::Rtl,
+        ..alignment
+    };
+    assert_eq!(row_offset(rtl, &line, 0, px(200.)), px(170.));
+    assert_eq!(row_offset(rtl, &line, 2, px(200.)), px(180.));
+    // A forced right-to-left text direction starts on the right, as HTML's
+    // `dir` does.
+    let forced = Alignment {
+        text: TextDirection::Rtl,
+        ..alignment
+    };
+    assert_eq!(row_offset(forced, &line, 0, px(200.)), px(170.));
+}
+
+#[test]
 fn a_click_in_a_wrapped_right_aligned_persian_paragraph_lands_on_its_character() {
     let origin = point(px(100.), px(50.));
     let row = px(20.);
@@ -110,6 +145,7 @@ fn a_click_in_a_wrapped_right_aligned_persian_paragraph_lands_on_its_character()
         Bounds::new(origin, size(px(200.), px(60.))),
         row,
     );
+    set_alignment(&layout, paragraph_start());
     let gimel = HEBREW.find('ג').unwrap();
     let dalet = HEBREW.find('ד').unwrap();
     // The second row, "גד ", sits at the right of the 200px box: ג on its
@@ -131,6 +167,34 @@ fn a_click_in_a_wrapped_right_aligned_persian_paragraph_lands_on_its_character()
 }
 
 #[test]
+fn by_default_a_click_in_a_wrapped_persian_paragraph_lands_where_upstream_paints_it() {
+    let origin = point(px(100.), px(50.));
+    let layout = text_layout(
+        rtl_line(HEBREW, Some(35.)),
+        Bounds::new(origin, size(px(200.), px(60.))),
+        px(20.),
+    );
+    let gimel = HEBREW.find('ג').unwrap();
+    let dalet = HEBREW.find('ד').unwrap();
+    // Nothing noted: the second row starts at the box's left, ג at 120 to
+    // 130 in the window, ד left of it (110 to 120).
+    assert_eq!(
+        layout.index_for_position(point(px(125.), px(80.))),
+        Ok(gimel)
+    );
+    assert_eq!(
+        layout.index_for_position(point(px(115.), px(80.))),
+        Ok(dalet)
+    );
+    assert_eq!(
+        layout.position_for_index(dalet),
+        Some(point(px(120.), px(70.)))
+    );
+    // The right of the box is empty.
+    assert!(layout.index_for_position(point(px(295.), px(80.))).is_err());
+}
+
+#[test]
 fn a_click_in_a_wide_right_aligned_persian_line_lands_on_its_character() {
     let text = "אב גד";
     let origin = point(px(0.), px(0.));
@@ -139,6 +203,7 @@ fn a_click_in_a_wide_right_aligned_persian_line_lands_on_its_character() {
         Bounds::new(origin, size(px(300.), px(20.))),
         px(20.),
     );
+    set_alignment(&layout, paragraph_start());
     // 50px of text at the right of a 300px box: א is its rightmost glyph.
     assert_eq!(layout.index_for_position(point(px(295.), px(10.))), Ok(0));
     assert_eq!(
@@ -156,6 +221,7 @@ fn link_stretches_cover_a_persian_link_where_it_is_painted() {
         Bounds::new(point(px(0.), px(0.)), size(px(200.), px(60.))),
         px(20.),
     );
+    set_alignment(&layout, paragraph_start());
     // The link is "גד", alone on the second row.
     let link = HEBREW.find('ג').unwrap()..HEBREW.find('ד').unwrap() + 'ד'.len_utf8();
     let mut stretches = Vec::new();
@@ -231,7 +297,7 @@ fn with_window<R>(
         .unwrap()
 }
 
-fn click(cx: &mut TestAppContext, window: WindowHandle<RightAligned>, position: Point<Pixels>) {
+fn click<V: 'static>(cx: &mut TestAppContext, window: WindowHandle<V>, position: Point<Pixels>) {
     with_window(cx, window.into(), |window, cx| {
         window.dispatch_event(
             PlatformInput::MouseDown(MouseDownEvent {
@@ -303,4 +369,86 @@ fn a_click_on_a_link_in_right_aligned_text_lands_on_the_link() {
     // Where upstream put "cd", at the column's left, is not the link.
     click(&mut cx, window, point(px(52.), px(50.)));
     assert_eq!(*clicks.borrow(), vec![0]);
+}
+
+/// A Persian text, all of it a link, in a 100px column whose left edge is
+/// 30px into the window, 40px down, aligned as the default `TextAlign::Left`.
+struct PersianLink {
+    clicks: Rc<RefCell<Vec<usize>>>,
+}
+
+/// A Persian word, four letters.
+const PERSIAN: &str = "سلام";
+
+impl Render for PersianLink {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let clicks = self.clicks.clone();
+        let text = InteractiveText::new("text", StyledText::new(PERSIAN))
+            .on_click(vec![0..PERSIAN.len()], move |range, _, _| {
+                clicks.borrow_mut().push(range)
+            });
+        div().size_full().pl(px(30.)).pt(px(40.)).child(
+            div()
+                .w(px(100.))
+                .text_size(px(10.))
+                .line_height(px(20.))
+                .child(text),
+        )
+    }
+}
+
+/// The app's `TextStart` reaches hit testing as the text prepaints: a click
+/// lands on a Persian link on the column's left by default, where upstream
+/// paints it, and on its right once the app starts a paragraph on its own
+/// side, as `line_align` then paints it.
+#[test]
+fn a_click_on_a_persian_link_follows_the_apps_text_start() {
+    for start in [None, Some(TextStart::Paragraph)] {
+        let mut cx = TestAppContext::single();
+        if let Some(start) = start {
+            cx.update(|cx| cx.set_global(start));
+        }
+        let clicks = Rc::new(RefCell::new(Vec::new()));
+        let window = cx.add_window({
+            let clicks = clicks.clone();
+            move |_, _| PersianLink { clicks }
+        });
+        with_window(&mut cx, window.into(), |window, _| {
+            window.set_owns_pointer(true)
+        });
+        with_window(&mut cx, window.into(), |window, cx| {
+            window.draw(cx).clear(cx)
+        });
+        // The column runs from 30 to 130; the word is far narrower.
+        let (on, off) = match start {
+            None => (px(31.), px(129.)),
+            Some(_) => (px(129.), px(31.)),
+        };
+        click(&mut cx, window, point(on, px(50.)));
+        assert_eq!(*clicks.borrow(), vec![0], "{start:?}");
+        click(&mut cx, window, point(off, px(50.)));
+        assert_eq!(*clicks.borrow(), vec![0], "{start:?}");
+    }
+}
+
+/// Under the paragraph's start, a text that starts at the layout's start
+/// anyway keeps no note, as under upstream's start; a right-to-left one is
+/// noted with the paragraph's.
+#[test]
+fn only_a_text_the_paragraphs_start_moves_is_noted_with_it() {
+    let mut cx = TestAppContext::single();
+    cx.update(|cx| cx.set_global(TextStart::Paragraph));
+    let window = cx.add_window(|_, _| PersianLink {
+        clicks: Rc::default(),
+    });
+    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(200.), px(60.)));
+    let persian = text_layout(rtl_line(HEBREW, Some(35.)), bounds, px(20.));
+    // Only its text matters here, not how its glyphs are laid out.
+    let english = text_layout(rtl_line("ab cd", None), bounds, px(20.));
+    with_window(&mut cx, window.into(), |window, cx| {
+        note_alignment(&persian, window, cx);
+        note_alignment(&english, window, cx);
+    });
+    assert_eq!(alignment(&persian), paragraph_start());
+    assert_eq!(alignment(&english), Alignment::default());
 }

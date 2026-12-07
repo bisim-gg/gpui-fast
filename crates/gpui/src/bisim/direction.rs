@@ -8,7 +8,9 @@
 //! - the left and right sides of padding, margin, inset and border widths
 //!   swap, as do the corner radii (top left with top right, bottom left with
 //!   bottom right) and the horizontal offset of box shadows;
-//! - text aligns to its paragraph's start edge, and `text_right` to the left;
+//! - text aligns to the layout's start edge (or, when the app sets
+//!   [`TextStart::Paragraph`], to its paragraph's), and `text_right` to the
+//!   left;
 //! - `anchored` elements anchor to the mirrored corner.
 //!
 //! Text glyphs and images are never mirrored. Direction is inherited like
@@ -19,7 +21,10 @@
 //! paint too, where styles are computed and mirrored again. `None` there
 //! means the window's direction, [`Window::set_layout_direction`].
 
-use crate::{Anchor, Anchored, Corners, Edges, Style, Styled, TextAlign, Window, point};
+use crate::bisim::text_direction::TextDirection;
+use crate::{
+    Anchor, Anchored, App, Corners, Edges, Global, Style, Styled, TextAlign, Window, point,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{cell::Cell, mem};
@@ -172,29 +177,77 @@ pub(crate) fn taffy_direction(style: &Style) -> taffy::style::Direction {
     }
 }
 
-/// The edge a line of `text` aligns to, given the alignment `align` asked
-/// for in left-to-right terms.
-///
-/// `TextAlign::Left`, the default, is the start of the paragraph: the side
-/// its first strong character reads from, like HTML's `dir="auto"` with
-/// `text-align: start`, so a Persian paragraph aligns right even in a
-/// left-to-right window and an English one left even in a right-to-left
-/// window; a paragraph without a strong character (digits, punctuation)
-/// starts where the layout does. A text direction set with
-/// [`Styled::text_direction`] decides the start instead. `TextAlign::Right`
-/// is the end of the layout direction, mirrored to the left in a
-/// right-to-left subtree.
-pub(crate) fn line_align(align: TextAlign, text: &str, window: &Window) -> TextAlign {
-    let layout = current(window);
-    let text_direction = crate::bisim::text_direction::in_effect(window);
-    resolve_align(
+/// Where `TextAlign::Left` starts a paragraph in an app, set as a global:
+/// `cx.set_global(TextStart::Paragraph)`. It is read as text is painted and
+/// as a text notes how it aligns for hit testing, so an app sets it once,
+/// before it opens a window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextStart {
+    /// Upstream's: the start of the layout, the left in a left-to-right
+    /// window or subtree and the right in a right-to-left one. A text
+    /// direction set with [`Styled::text_direction`] decides it instead, as
+    /// HTML's `dir` does.
+    #[default]
+    Layout,
+    /// Each paragraph's own start: the side its first strong character reads
+    /// from, like HTML's `dir="auto"` with `text-align: start`, so a Persian
+    /// paragraph aligns right even in a left-to-right window and an English
+    /// one left even in a right-to-left window. A paragraph without a strong
+    /// character (digits, punctuation) starts where the layout does.
+    Paragraph,
+}
+
+impl Global for TextStart {}
+
+/// The start `TextAlign::Left` means in this app.
+pub(crate) fn text_start(cx: &App) -> TextStart {
+    cx.try_global::<TextStart>().copied().unwrap_or_default()
+}
+
+/// The edge a line of `text` aligns to where the window is drawing, given
+/// the alignment `align` asked for in left-to-right terms: [`align_text`]
+/// with the directions in effect and the app's [`TextStart`].
+pub(crate) fn line_align(align: TextAlign, text: &str, window: &Window, cx: &App) -> TextAlign {
+    align_text(
         align,
-        layout,
-        crate::bisim::text_direction::base(text, text_direction),
+        text,
+        current(window),
+        crate::bisim::text_direction::in_effect(window),
+        text_start(cx),
     )
 }
 
-/// [`line_align`], given the layout direction and the paragraph's.
+/// The edge a line of `text` aligns to, given the alignment `align` asked
+/// for in left-to-right terms, the layout direction and text direction in
+/// effect, and where the app starts a paragraph. Painting
+/// ([`line_align`]) and hit testing (`bisim::text_hit::row_offset`) both
+/// decide it here, so a click maps by the offset the line was painted at.
+///
+/// `TextAlign::Left`, the default, is the start: the layout's under
+/// [`TextStart::Layout`], the paragraph's own under
+/// [`TextStart::Paragraph`] (its first strong character's side, or the
+/// layout's without one), and under either the side a text direction set
+/// with [`Styled::text_direction`] reads from. `TextAlign::Right` is the end
+/// of the layout direction, mirrored to the left in a right-to-left subtree.
+pub(crate) fn align_text(
+    align: TextAlign,
+    text: &str,
+    layout: LayoutDirection,
+    text_direction: TextDirection,
+    start: TextStart,
+) -> TextAlign {
+    let reads_paragraph = align == TextAlign::Left
+        && (start == TextStart::Paragraph || text_direction != TextDirection::Auto);
+    let paragraph = if reads_paragraph {
+        crate::bisim::text_direction::base(text, text_direction)
+    } else {
+        None
+    };
+    resolve_align(align, layout, paragraph)
+}
+
+/// [`align_text`], given the layout direction and the direction the
+/// paragraph starts from (`None` for the layout's).
 pub(crate) fn resolve_align(
     align: TextAlign,
     layout: LayoutDirection,

@@ -283,7 +283,7 @@ pub(crate) fn prepaint_text(
     if let Some(inner) = layout.0.borrow_mut().as_mut() {
         inner.bounds = Some(bounds);
     }
-    crate::bisim::text_hit::note_alignment(layout, window);
+    crate::bisim::text_hit::note_alignment(layout, window, cx);
 }
 
 /// Whether [`TextLayout`]'s paint can paint the text: it was measured and

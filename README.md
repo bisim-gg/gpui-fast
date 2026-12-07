@@ -37,6 +37,7 @@ These change nothing unless an application enables them.
 | Glass material: a blurred view of the content behind an element | `Glass`, `GlassStyled` |
 | A text run at its own size within a line, such as inline code | `Font::size_adjust` |
 | Tooltips above the pointer instead of at its corner | `cx.set_global(TooltipPlacement::AbovePointer)` |
+| Each paragraph aligned to the side it reads from, as HTML's `dir="auto"` with `text-align: start`, instead of the layout's start | `cx.set_global(TextStart::Paragraph)` |
 
 ### Installation
 

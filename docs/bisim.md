@@ -125,9 +125,12 @@ prints Persian test strings, which the console's code page cannot.
   painting hooks.
 - **Hit testing aligned text** (`bisim::text_hit`): a line is painted at an
   offset its alignment gives each row, which upstream's hit testing never took
-  off; with Persian aligned right by default, a click on a link in a wide or
-  wrapped Persian message missed. What decides the alignment is noted per
-  `TextLayout` as the text prepaints, and `TextLayout::index_for_position` and
+  off; with Persian aligned right (in a right-to-left window, or in an app
+  that starts a paragraph on its own side, see Alignment below), a click on
+  a link in a wide or wrapped Persian message missed. What decides the
+  alignment (the alignment asked for, the directions in effect and the app's
+  `TextStart`) is noted per `TextLayout` as the text prepaints, and
+  resolved as painting resolves it; `TextLayout::index_for_position` and
   `position_for_index` take each row's offset off and add it back. The
   hitboxes `fast::interactive_text` lays over clickable ranges (the hand
   cursor) are shifted the same way, and in a line that reorders are found
@@ -163,15 +166,25 @@ prints Persian test strings, which the console's code page cannot.
   around the `deferred` one. `.ltr()` keeps a subtree
   (media controls, a waveform) left to right in a right-to-left window. Glyphs
   and images are never mirrored.
-- **Alignment** (`bisim::direction::line_align`): `TextAlign::Left`, the
-  default, is the start of the paragraph: the side its first strong character
-  reads from (`dir="auto"` with `text-align: start`, as Bisim's web app styles
-  messages; decided with the lead), so a Persian paragraph aligns right even in
-  a left-to-right window and an English one left even in a right-to-left
-  window. A forced `text_direction` decides the start instead. Text with no
-  strong character (digits, punctuation) starts where the layout does.
-  `TextAlign::Right` is the end of the layout direction and mirrors to the
-  left in a right-to-left subtree.
+- **Alignment** (`bisim::direction::line_align`; the paragraph's start is
+  opt-in): `TextAlign::Left`, the default, is the start. By default that is
+  the layout's start, as upstream has it: the left in a left-to-right window
+  or subtree, the right in a right-to-left one. An app that sets the
+  `TextStart` global to `Paragraph` (Bisim's app does) gets each
+  paragraph's own start instead: the side its first strong character reads
+  from (`dir="auto"` with `text-align: start`, as Bisim's web app styles
+  messages; decided with the lead), so a Persian paragraph aligns right even
+  in a left-to-right window and an English one left even in a right-to-left
+  window, and text with no strong character (digits, punctuation) starts
+  where the layout does. Under either, a forced `text_direction` decides the
+  start, as HTML's `dir` does. `TextAlign::Right` is the end of the layout
+  direction and mirrors to the left in a right-to-left subtree. Painting
+  (`line_align`) and hit testing (`bisim::text_hit`) both decide it in
+  `bisim::direction::align_text`, so a click maps by the offset a line was
+  painted at. The global is read as text paints and as it notes its
+  alignment for hit testing, so an app sets it once at start, before it
+  opens a window. Where a paragraph starts is a matter of taste, not of
+  right-to-left text, so an app gets the layout's start unless it asks.
 - **Right-to-left runs placed by HarfBuzz** (`gpui_windows::bisim::shape`,
   Windows only; harfrust 0.5, MIT, already in the tree through cosmic-text):
   DirectWrite counted some of a font's kerning twice in a right-to-left run,
@@ -252,6 +265,9 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
 - `Style::direction: LayoutDirection` (the direction an element lays its
   children out in, resolved from the text style when its style is computed),
   and `StyleRefinement::direction`.
+- `gpui::TextStart { Layout, Paragraph }`, a global
+  (`cx.set_global(TextStart::Paragraph)`); `Layout`, upstream's, is the
+  default. Set it before opening a window.
 - `gpui::TooltipPlacement { AtPointer, AbovePointer }`, a global
   (`cx.set_global(TooltipPlacement::AbovePointer)`); `AtPointer`,
   upstream's, is the default.
@@ -299,7 +315,7 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 |---|---|---|
 | `crates/gpui_windows/src/direct_write.rs` | Zed PR #67281 verbatim: `DrawGlyphRun`, `StringIndexConverter`, `glyph_utf16_start_indices`, tests; `ClusterAnalyzer` removed | RTL runs were drawn reversed. Expect conflicts until upstream merges #67281, then take upstream's. |
 | `crates/gpui/src/text_system/line_layout.rs` | #67281's `LineLayout::split_at` partition; hooks: `layout_line` shapes through `bisim::bidi::shape_line`, `layout_wrapped_line` passes the result through `bisim::bidi::wrap_logically`, and both first hand a line with a forced direction to `bisim::bidi::forced_line` / `forced_wrapped`; `apply_force_width_to_layout` is `pub(crate)` | base direction, logical wrapping, forced direction |
-| `crates/gpui/src/text_system/line.rs` | #67281's test; `paint_line` and `paint_line_background` decorate by glyph index (#57240, an in-place rewrite of their decoration code); `ShapedLine::split_at` splits through `bisim::bidi::split_layout`; four one-line hooks resolve the alignment through `bisim::direction::line_align` | decorations and alignment |
+| `crates/gpui/src/text_system/line.rs` | #67281's test; `paint_line` and `paint_line_background` decorate by glyph index (#57240, an in-place rewrite of their decoration code); `ShapedLine::split_at` splits through `bisim::bidi::split_layout`; four one-line hooks resolve the alignment through `bisim::direction::line_align`, handing it the `App` for the `TextStart` global | decorations and alignment |
 | `crates/gpui/src/style.rs` | `Style::direction`, `TextStyle::direction` and `TextStyle::text_direction`, with their defaults | direction, inherited through the text style |
 | `crates/gpui/src/styled.rs` | `Styled::rtl`, `Styled::ltr`, `Styled::text_direction`, forwarding to `bisim::direction::set` and `bisim::text_direction::set` (allow-listed, one hunk of 15 lines) | public API |
 | `crates/gpui/src/elements/div.rs` | `compute_style_internal` ends with `bisim::direction::mirror_style` | mirrors every element style once, for layout and paint alike |
@@ -308,11 +324,11 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/elements/text.rs` | `TextLayout::wrapped_text` takes each row's first byte from `bisim::bidi::wrap_boundary_index`; `index_for_position` and `position_for_index` go through `bisim::text_hit::unaligned` and `position` | logical rows; alignment in hit testing |
 | `crates/gpui/src/taffy.rs` | the Taffy style's `direction` from `bisim::direction::taffy_direction` | flex rows and grid columns run right to left |
 | `crates/gpui/src/fast/layout.rs` | `layout_fingerprint` hashes the direction (`bisim::direction::hash_direction`) | retained layout nodes see a direction change |
-| `crates/gpui/src/fast/text.rs` | `measure_text` shapes under the measured style's `text_direction` (`bisim::text_direction::ShapingDirection`); `shapes_as` compares it (`shapes_alike`); `prepaint_text` notes the alignment (`bisim::text_hit::note_alignment`) | forced direction; hit testing |
+| `crates/gpui/src/fast/text.rs` | `measure_text` shapes under the measured style's `text_direction` (`bisim::text_direction::ShapingDirection`); `shapes_as` compares it (`shapes_alike`); `prepaint_text` notes the alignment, with the app's `TextStart` (`bisim::text_hit::note_alignment`) | forced direction; hit testing |
 | `crates/gpui/src/fast/interactive_text.rs` | `insert_clickable_hitboxes` lays its stretches through `bisim::text_hit::clickable_stretches` | the hand shows over a link where it is painted |
 | `crates/gpui/src/window.rs` | `Window::bisim_direction` field (`bisim::direction::WindowDirection`) and its initial value; `with_text_style` shapes under the refinement's `text_direction` while it is pushed; a deferred draw's prepaint shapes under its stack's (`ShapingDirection::follow`), and its paint puts its stack back (`bisim::direction::enter_deferred_paint`, emptied after by `leave_deferred_paint`) | the window's direction, and whether any element set one (until one does, the direction is read without resolving the text style, so a window that never mirrors pays nothing); forced direction for elements that shape themselves; direction inside popovers and menus |
 | `crates/gpui/src/fast/splice.rs` | `Inherited` holds a `ShapingDirection` set in `enter_gap` from the gap's stack and dropped in `leave_gap` | a nested view built again on its own shapes with the direction around it |
-| `crates/gpui/src/gpui.rs` | `mod bisim;` and `pub use` of `LayoutDirection` and `TextDirection` | module and public types |
+| `crates/gpui/src/gpui.rs` | `mod bisim;` and `pub use` of `LayoutDirection`, `TextStart` and `TextDirection` | module and public types |
 | `crates/gpui/src/text_system.rs`, run sizes | `TextSystem::new` keeps the platform's text system behind `bisim::run_size::SizedFonts::wrap` | every call with a sized font id answers for its face scaled |
 | `crates/gpui/src/platform.rs` | `PlatformTextSystem::bisim_sizes_runs`, `false` by default, `#[doc(hidden)]` | a platform says it lays a run out in its own size |
 | `crates/gpui/src/fast/text.rs`, run sizes | `measure_inputs` passes the line height through `bisim::run_size::line_height` | a run sized up grows a relative line height |
@@ -504,7 +520,8 @@ So an application on GPUI Kit sets GPUI Kit's direction left to right
 (`gpui_base::LayoutDirection::Ltr.set_global(cx)`) and this branch's right
 to left, or the reverse. Bisim's app does the first (decided 2026-11-30):
 this branch owns direction, so app code is written left to right and
-mirrors as a whole, paragraphs keep their own direction as on the web, and
+mirrors as a whole, paragraphs keep their own direction and start on their
+own side as on the web (`TextStart::Paragraph`), and
 GPUI Kit's direction is forced left to right after `gpui_kit::init` on every
 machine, a Persian Windows included. The cost is GPUI Kit's own
 direction-aware parts: its positioner, arrow keys and chevrons stay left to
@@ -1658,7 +1675,10 @@ reports both at each present, while the monitor is on.
 ## Tests
 
 - `cargo test -p gpui --features test-support --lib bisim`: caret stops,
-  splitting, logical wrapping, decorations, alignment, mirroring (a window
+  splitting, logical wrapping, decorations, alignment (the layout's start
+  by default and the paragraph's with `TextStart::Paragraph`, in a window
+  as painting reads it, and a click on a Persian link landing where each
+  paints it), mirroring (a window
   switched to right to left and back, retained layout included; `list` and
   `uniform_list` padding), forced base directions (the cache bypass, caret
   stops and wrapping with a forced base), caret stops kept per line, and hit
@@ -1970,6 +1990,8 @@ reports both at each present, while the monitor is on.
   Persian first under `.text_direction(TextDirection::Ltr)`: it starts on the
   left and reads left to right, which exercises the `Window::with_text_style`
   path an input that shapes its own line takes.
+- `bisim_glass`, `bisim_run_size` and `bisim_rtl` set `TextStart::Paragraph`,
+  as Bisim's app does, so their paragraphs start on their own side.
 
 ## Known gaps
 

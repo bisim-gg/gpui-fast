@@ -1236,6 +1236,8 @@ fn dunes(x: f32, y: f32) -> [f32; 3] {
 
 fn run_example() {
     application().run(|cx: &mut App| {
+        // Each paragraph starts on its own side, as Bisim's messages do (opt-in).
+        cx.set_global(gpui::TextStart::Paragraph);
         let bounds = Bounds::centered(None, size(px(980.), px(760.)), cx);
         cx.open_window(
             WindowOptions {

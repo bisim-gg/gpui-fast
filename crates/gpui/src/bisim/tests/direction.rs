@@ -1,6 +1,9 @@
 //! Tests of `bisim::direction`: mirroring a layout right to left.
 
-use crate::bisim::direction::{mirror, mirror_anchor, resolve_align};
+use crate::bisim::direction::{
+    TextStart, align_text, line_align, mirror, mirror_anchor, resolve_align,
+};
+use crate::bisim::text_direction::TextDirection;
 use crate::{
     Anchor, AnyWindowHandle, AppContext as _, Bounds, Context, IntoElement, LayoutDirection,
     ParentElement as _, Pixels, Render, Style, Styled as _, TestAppContext, TextAlign, Window,
@@ -194,6 +197,104 @@ fn text_aligns_to_its_paragraphs_start() {
         resolve_align(TextAlign::Center, Rtl, Some(Rtl)),
         TextAlign::Center
     );
+}
+
+/// A Persian sentence and an English one.
+const PERSIAN: &str = "سلام دنیا";
+const ENGLISH: &str = "Hello world";
+
+#[test]
+fn text_starts_where_the_layout_does_unless_the_app_starts_it_at_the_paragraph() {
+    use LayoutDirection::{Ltr, Rtl};
+    use TextDirection::Auto;
+    use TextStart::{Layout, Paragraph};
+    // Upstream's start, the default: the layout's, whatever the paragraph
+    // reads.
+    assert_eq!(
+        align_text(TextAlign::Left, PERSIAN, Ltr, Auto, Layout),
+        TextAlign::Left
+    );
+    assert_eq!(
+        align_text(TextAlign::Left, ENGLISH, Rtl, Auto, Layout),
+        TextAlign::Right
+    );
+    // A forced text direction decides the start under it too, as HTML's
+    // `dir` does.
+    assert_eq!(
+        align_text(TextAlign::Left, ENGLISH, Ltr, TextDirection::Rtl, Layout),
+        TextAlign::Right
+    );
+    assert_eq!(
+        align_text(TextAlign::Left, PERSIAN, Rtl, TextDirection::Ltr, Layout),
+        TextAlign::Left
+    );
+    // The paragraph's own start, once the app asks for it: a Persian
+    // paragraph on the right in a left-to-right window, an English one on
+    // the left in a right-to-left window, digits where the layout starts.
+    assert_eq!(
+        align_text(TextAlign::Left, PERSIAN, Ltr, Auto, Paragraph),
+        TextAlign::Right
+    );
+    assert_eq!(
+        align_text(TextAlign::Left, ENGLISH, Rtl, Auto, Paragraph),
+        TextAlign::Left
+    );
+    assert_eq!(
+        align_text(TextAlign::Left, "123", Rtl, Auto, Paragraph),
+        TextAlign::Right
+    );
+    assert_eq!(
+        align_text(TextAlign::Left, PERSIAN, Ltr, TextDirection::Ltr, Paragraph),
+        TextAlign::Left
+    );
+    // The end and the center read no paragraph under either.
+    for start in [Layout, Paragraph] {
+        assert_eq!(
+            align_text(TextAlign::Right, PERSIAN, Ltr, Auto, start),
+            TextAlign::Right
+        );
+        assert_eq!(
+            align_text(TextAlign::Right, ENGLISH, Rtl, Auto, start),
+            TextAlign::Left
+        );
+        assert_eq!(
+            align_text(TextAlign::Center, PERSIAN, Rtl, Auto, start),
+            TextAlign::Center
+        );
+    }
+}
+
+#[test]
+fn upstreams_text_start_stays_unless_the_app_asks_for_the_paragraphs() {
+    let mut cx = TestAppContext::single();
+    let probes = Probes::default();
+    let window = cx.add_window(move |_, _| Row { probes });
+    cx.update_window(window.into(), |_, window, cx| {
+        // A Persian line starts on the left of a left-to-right window, as
+        // upstream paints it, and an English one on the right of a
+        // right-to-left window.
+        assert_eq!(
+            line_align(TextAlign::Left, PERSIAN, window, cx),
+            TextAlign::Left
+        );
+        window.set_layout_direction(LayoutDirection::Rtl);
+        assert_eq!(
+            line_align(TextAlign::Left, ENGLISH, window, cx),
+            TextAlign::Right
+        );
+        // Each starts on its own side once the app asks for it.
+        cx.set_global(TextStart::Paragraph);
+        assert_eq!(
+            line_align(TextAlign::Left, ENGLISH, window, cx),
+            TextAlign::Left
+        );
+        window.set_layout_direction(LayoutDirection::Ltr);
+        assert_eq!(
+            line_align(TextAlign::Left, PERSIAN, window, cx),
+            TextAlign::Right
+        );
+    })
+    .unwrap();
 }
 
 #[test]

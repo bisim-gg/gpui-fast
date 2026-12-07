@@ -2,19 +2,22 @@
 //! reordered: `TextLayout::index_for_position` and `position_for_index`, and
 //! the hitboxes `fast::interactive_text` lays over clickable ranges.
 //!
-//! A line is painted at an offset its alignment gives each row (right for a
-//! Persian paragraph, by `bisim::direction::line_align`), which upstream's
-//! hit testing never took off; and a wrapped right-to-left line has its rows
-//! in logical order, each in visual order (`bisim::bidi::wrap_logically`),
-//! which the glyph walk `fast::interactive_text` follows does not know. The
+//! A line is painted at an offset its alignment gives each row (right in a
+//! right-to-left window, or for a Persian paragraph in an app that starts
+//! text at the paragraph's start, by `bisim::direction::line_align`), which
+//! upstream's hit testing never took off; and a wrapped right-to-left line
+//! has its rows in logical order, each in visual order
+//! (`bisim::bidi::wrap_logically`), which the glyph walk
+//! `fast::interactive_text` follows does not know. The
 //! alignment is only known while the element draws, from the text style in
-//! effect, and a click comes later, so what decides it is noted per
-//! `TextLayout` as the text prepaints, keyed as `bisim::line_notes` keys
-//! lines.
+//! effect and the app's `TextStart`, and a click comes later with neither at
+//! hand, so what decides it is noted per `TextLayout` as the text prepaints,
+//! keyed as `bisim::line_notes` keys lines.
 
+use crate::bisim::direction::TextStart;
 use crate::bisim::text_direction::TextDirection;
 use crate::{
-    Bounds, LayoutDirection, Pixels, Point, TextAlign, TextLayout, TextLayoutInner, Window,
+    App, Bounds, LayoutDirection, Pixels, Point, TextAlign, TextLayout, TextLayoutInner, Window,
     WrappedLine, point, size,
 };
 use collections::FxHashMap;
@@ -32,6 +35,8 @@ pub(crate) struct Alignment {
     pub(crate) layout: LayoutDirection,
     /// The text direction in effect.
     pub(crate) text: TextDirection,
+    /// Where the app starts a paragraph.
+    pub(crate) start: TextStart,
 }
 
 impl Default for Alignment {
@@ -40,6 +45,7 @@ impl Default for Alignment {
             align: TextAlign::Left,
             layout: LayoutDirection::Ltr,
             text: TextDirection::Auto,
+            start: TextStart::Layout,
         }
     }
 }
@@ -53,12 +59,21 @@ thread_local! {
 
 /// Notes how `layout`'s lines are aligned where the window is drawing: for
 /// `fast::text::prepaint_text`.
-pub(crate) fn note_alignment(layout: &TextLayout, window: &Window) {
-    let alignment = Alignment {
+///
+/// Under the paragraph's start, a text none of whose lines starts elsewhere
+/// than at the layout's start (an English text in a left-to-right window) is
+/// noted with the layout's, so that, as under upstream's start, the common
+/// case keeps no note at all.
+pub(crate) fn note_alignment(layout: &TextLayout, window: &Window, cx: &App) {
+    let mut alignment = Alignment {
         align: crate::fast::text_style::text_paint_style(window).text_align,
         layout: crate::bisim::direction::current(window),
         text: crate::bisim::text_direction::in_effect(window),
+        start: crate::bisim::direction::text_start(cx),
     };
+    if alignment.start != TextStart::Layout && starts_as_the_layout(layout, alignment) {
+        alignment.start = TextStart::Layout;
+    }
     ALIGNMENTS.with(|alignments| {
         let mut alignments = alignments.borrow_mut();
         let key = Rc::as_ptr(&layout.0) as usize;
@@ -95,6 +110,33 @@ pub(crate) fn alignment(layout: &TextLayout) -> Alignment {
     })
 }
 
+/// The edge `line` aligns to under `alignment`, decided by
+/// `bisim::direction::align_text`, as painting decides it.
+fn align_of(alignment: Alignment, line: &WrappedLine) -> TextAlign {
+    crate::bisim::direction::align_text(
+        alignment.align,
+        &line.text,
+        alignment.layout,
+        alignment.text,
+        alignment.start,
+    )
+}
+
+/// Whether every line of `layout` aligns under `alignment` as it would at
+/// the layout's start. Not for a text not measured yet.
+fn starts_as_the_layout(layout: &TextLayout, alignment: Alignment) -> bool {
+    let at_the_layout = Alignment {
+        start: TextStart::Layout,
+        ..alignment
+    };
+    layout.0.borrow().as_ref().is_some_and(|inner| {
+        inner
+            .lines
+            .iter()
+            .all(|line| align_of(alignment, line) == align_of(at_the_layout, line))
+    })
+}
+
 /// How far right row `row` of `line` is painted from the line's origin, in a
 /// box `width` wide, as `paint_line` aligns it.
 pub(crate) fn row_offset(
@@ -103,11 +145,7 @@ pub(crate) fn row_offset(
     row: usize,
     width: Pixels,
 ) -> Pixels {
-    let align = crate::bisim::direction::resolve_align(
-        alignment.align,
-        alignment.layout,
-        crate::bisim::text_direction::base(&line.text, alignment.text),
-    );
+    let align = align_of(alignment, line);
     if align == TextAlign::Left {
         return Pixels::ZERO;
     }

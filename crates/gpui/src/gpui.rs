@@ -122,7 +122,7 @@ pub use anyhow::Result;
 pub use app::*;
 pub use asset_cache::*;
 pub use assets::*;
-pub use bisim::direction::LayoutDirection;
+pub use bisim::direction::{LayoutDirection, TextStart};
 pub use bisim::glass::{Glass, GlassRefinement, GlassStyled};
 #[doc(hidden)]
 pub use bisim::glass::{

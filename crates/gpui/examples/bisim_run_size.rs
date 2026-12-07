@@ -387,6 +387,8 @@ fn load_fonts(cx: &mut App) -> SharedString {
 
 fn run_example() {
     application().run(|cx: &mut App| {
+        // Each paragraph starts on its own side, as Bisim's messages do (opt-in).
+        cx.set_global(gpui::TextStart::Paragraph);
         let family = load_fonts(cx);
         let start_ltr = std::env::var("BISIM_RUN_SIZE_DIRECTION").is_ok_and(|value| value == "ltr");
         let bounds = Bounds::centered(None, size(px(960.), px(820.)), cx);

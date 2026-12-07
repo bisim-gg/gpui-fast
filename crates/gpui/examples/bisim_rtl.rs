@@ -1199,6 +1199,8 @@ impl Render for ChatWindow {
 
 fn run_example() {
     application().run(|cx: &mut App| {
+        // Each paragraph starts on its own side, as Bisim's messages do (opt-in).
+        cx.set_global(gpui::TextStart::Paragraph);
         cx.bind_keys([
             KeyBinding::new("backspace", Backspace, None),
             KeyBinding::new("delete", Delete, None),
