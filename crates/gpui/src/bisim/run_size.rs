@@ -27,6 +27,14 @@
 //! the sized id of their face at the scale of the text they show. Any other
 //! platform gets the faces alone, and the text is laid out and drawn at the
 //! element's size, as upstream.
+//!
+//! The same registry carries a font's letter spacing
+//! ([`Font::letter_spacing`], `bisim::letter_spacing`): a family and an id
+//! stand for a face at a scale *and* a spacing, so the two compose in either
+//! order. The platform never sees the spacing: `layout_line` hands it the ids
+//! without it and spaces the glyphs it returns, and every other method
+//! answers for the face (at its scale) alone, except `advance`, which adds
+//! the spacing to each glyph's advance as CSS does.
 
 use crate::{
     Bounds, DefiniteLength, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, Hsla,
@@ -54,16 +62,18 @@ const SCALES: std::ops::RangeInclusive<f32> = 0.05..=20.0;
 
 #[derive(Default)]
 struct Registry {
-    /// Each sized id's face and scale, by `id - SIZED`.
-    sized: Vec<(FontId, f32)>,
-    /// The sized id of a face at a scale.
-    ids: FxHashMap<(FontId, u32), FontId>,
-    /// The families [`Font::size_adjust`] made: each names a family at a
-    /// scale.
-    families: FxHashMap<SharedString, (SharedString, f32)>,
-    /// The family made for a family at a scale, so an app sizing its runs
-    /// on every frame finds it without making its name again.
-    aliases: FxHashMap<(SharedString, u32), SharedString>,
+    /// Each sized id's face, scale and letter spacing (in ems), by
+    /// `id - SIZED`.
+    sized: Vec<(FontId, f32, f32)>,
+    /// The sized id of a face at a scale and a spacing (as `f32` bits).
+    ids: FxHashMap<(FontId, u32, u32), FontId>,
+    /// The families [`Font::size_adjust`] and [`Font::letter_spacing`] made:
+    /// each names a family at a scale and a spacing.
+    families: FxHashMap<SharedString, (SharedString, f32, f32)>,
+    /// The family made for a family at a scale and a spacing, so an app
+    /// sizing or spacing its runs on every frame finds it without making its
+    /// name again.
+    aliases: FxHashMap<(SharedString, u32, u32), SharedString>,
 }
 
 static REGISTRY: LazyLock<RwLock<Registry>> = LazyLock::new(RwLock::default);
@@ -89,48 +99,71 @@ impl Font {
     /// The font's `family` becomes a name that stands for the family at the
     /// scale (`"Consolas ×0.85"`); two fonts sized alike are equal. A scale of
     /// 1 gives the font back as it is, and sizing a sized font multiplies the
-    /// scales. Only Windows (DirectWrite) lays a run out in its own size so
-    /// far; elsewhere the run takes the size of the text around it.
+    /// scales; a letter spacing ([`Font::letter_spacing`]) stays. Only
+    /// Windows (DirectWrite) lays a run out in its own size so far; elsewhere
+    /// the run takes the size of the text around it.
     pub fn size_adjust(mut self, scale: f32) -> Font {
         if !scale.is_finite() {
             return self;
         }
-        let registry = REGISTRY.read();
-        let (family, scale) = match registry.families.get(&self.family) {
-            Some((family, own)) => (family.clone(), own * scale),
-            None => (self.family.clone(), scale),
-        };
-        let scale = scale.clamp(*SCALES.start(), *SCALES.end());
-        if scale == 1.0 {
-            self.family = family;
-            return self;
-        }
-        let key = (family, scale.to_bits());
-        if let Some(alias) = registry.aliases.get(&key) {
-            self.family = alias.clone();
-            return self;
-        }
-        drop(registry);
-        let alias = SharedString::from(format!("{} \u{d7}{scale}", key.0));
-        let mut registry = REGISTRY.write();
-        registry
-            .families
-            .insert(alias.clone(), (key.0.clone(), scale));
-        registry.aliases.insert(key, alias.clone());
-        LARGEST.fetch_max(scale.to_bits(), Ordering::Relaxed);
-        self.family = alias;
+        let (family, own, spacing) =
+            family_variant(&self.family).unwrap_or((self.family.clone(), 1.0, 0.0));
+        let scale = (own * scale).clamp(*SCALES.start(), *SCALES.end());
+        self.family = variant_family(family, scale, spacing);
         self
     }
 }
 
+/// The family that stands for `family` at `scale` and a letter spacing of
+/// `spacing` ems, made the first time it is asked for: `family` itself at a
+/// scale of 1 with no spacing.
+pub(crate) fn variant_family(family: SharedString, scale: f32, spacing: f32) -> SharedString {
+    // -0.0 is no spacing too, and must not make a family of its own.
+    let spacing = if spacing == 0.0 { 0.0 } else { spacing };
+    if scale == 1.0 && spacing == 0.0 {
+        return family;
+    }
+    let key = (family, scale.to_bits(), spacing.to_bits());
+    if let Some(alias) = REGISTRY.read().aliases.get(&key) {
+        return alias.clone();
+    }
+    let mut name = key.0.to_string();
+    if scale != 1.0 {
+        name.push_str(&format!(" \u{d7}{scale}"));
+    }
+    if spacing != 0.0 {
+        name.push_str(&format!(" \u{2194}{spacing}em"));
+    }
+    let alias = SharedString::from(name);
+    let mut registry = REGISTRY.write();
+    registry
+        .families
+        .insert(alias.clone(), (key.0.clone(), scale, spacing));
+    registry.aliases.insert(key, alias.clone());
+    LARGEST.fetch_max(scale.to_bits(), Ordering::Relaxed);
+    alias
+}
+
+/// The family a sized or spaced family stands for, its scale and its
+/// letter spacing in ems.
+pub(crate) fn family_variant(family: &SharedString) -> Option<(SharedString, f32, f32)> {
+    REGISTRY.read().families.get(family).cloned()
+}
+
 /// The family a sized family stands for, and its scale.
 fn family_scale(family: &SharedString) -> Option<(SharedString, f32)> {
-    REGISTRY.read().families.get(family).cloned()
+    family_variant(family).map(|(family, scale, _)| (family, scale))
 }
 
 /// The sized id of `face` at `scale`, made the first time it is asked for.
 fn sized_id(face: FontId, scale: f32) -> FontId {
-    let key = (face, scale.to_bits());
+    variant_id(face, scale, 0.0)
+}
+
+/// The sized id of `face` at `scale` with a letter spacing of `spacing` ems,
+/// made the first time it is asked for.
+pub(crate) fn variant_id(face: FontId, scale: f32, spacing: f32) -> FontId {
+    let key = (face, scale.to_bits(), spacing.to_bits());
     if let Some(id) = REGISTRY.read().ids.get(&key) {
         return *id;
     }
@@ -139,7 +172,7 @@ fn sized_id(face: FontId, scale: f32) -> FontId {
         return *id;
     }
     let id = FontId(SIZED + registry.sized.len());
-    registry.sized.push((face, scale));
+    registry.sized.push((face, scale, spacing));
     registry.ids.insert(key, id);
     id
 }
@@ -151,7 +184,11 @@ pub fn sized_face(font_id: FontId) -> Option<(FontId, f32)> {
     if font_id.0 < SIZED {
         return None;
     }
-    REGISTRY.read().sized.get(font_id.0 - SIZED).copied()
+    REGISTRY
+        .read()
+        .sized
+        .get(font_id.0 - SIZED)
+        .map(|(face, scale, _)| (*face, *scale))
 }
 
 /// `font_id`'s face: itself, or the face a sized id stands for.
@@ -160,8 +197,33 @@ fn face(font_id: FontId) -> FontId {
 }
 
 /// `font_id`'s scale: 1, or the scale of a sized id.
-fn scale(font_id: FontId) -> f32 {
+pub(crate) fn scale(font_id: FontId) -> f32 {
     sized_face(font_id).map_or(1.0, |(_, scale)| scale)
+}
+
+/// `font_id`'s letter spacing in ems: 0, or the spacing of a sized id.
+pub(crate) fn spacing(font_id: FontId) -> f32 {
+    if font_id.0 < SIZED {
+        return 0.0;
+    }
+    REGISTRY
+        .read()
+        .sized
+        .get(font_id.0 - SIZED)
+        .map_or(0.0, |(_, _, spacing)| *spacing)
+}
+
+/// `font_id` without its letter spacing: its face, or its face at its
+/// scale.
+fn unspaced(font_id: FontId) -> FontId {
+    if spacing(font_id) == 0.0 {
+        return font_id;
+    }
+    match sized_face(font_id) {
+        Some((face, scale)) if scale != 1.0 => sized_id(face, scale),
+        Some((face, _)) => face,
+        None => font_id,
+    }
 }
 
 /// A text element's line height, grown for a run sized up: a relative line
@@ -223,6 +285,28 @@ impl SizedFonts {
             None => Cow::Borrowed(params),
         }
     }
+
+    /// `layout_line` for runs with no letter spacing, sized or not.
+    fn layout_sized(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        if runs.iter().all(|run| run.font_id.0 < SIZED) {
+            return self.platform.layout_line(text, font_size, runs);
+        }
+        if !self.platform.bisim_sizes_runs() {
+            // The platform can't size a range of a line: the line in one
+            // size, the element's, as upstream.
+            let faces = runs
+                .iter()
+                .map(|run| FontRun {
+                    len: run.len,
+                    font_id: face(run.font_id),
+                })
+                .collect::<SmallVec<[FontRun; 8]>>();
+            return self.platform.layout_line(text, font_size, &faces);
+        }
+        let mut layout = self.platform.layout_line(text, font_size, runs);
+        mark_sized_runs(&mut layout, runs);
+        layout
+    }
 }
 
 impl PlatformTextSystem for SizedFonts {
@@ -239,13 +323,19 @@ impl PlatformTextSystem for SizedFonts {
     }
 
     fn font_id(&self, descriptor: &Font) -> Result<FontId> {
-        match family_scale(&descriptor.family) {
-            Some((family, scale)) => {
+        match family_variant(&descriptor.family) {
+            Some((family, scale, spacing)) => {
+                let features = if spacing == 0.0 {
+                    descriptor.features.clone()
+                } else {
+                    crate::bisim::letter_spacing::features(&descriptor.features)
+                };
                 let face = self.platform.font_id(&Font {
                     family,
+                    features,
                     ..descriptor.clone()
                 })?;
-                Ok(sized_id(face, scale))
+                Ok(variant_id(face, scale, spacing))
             }
             None => self.platform.font_id(descriptor),
         }
@@ -299,8 +389,14 @@ impl PlatformTextSystem for SizedFonts {
     fn advance(&self, font_id: FontId, glyph_id: GlyphId) -> Result<Size<f32>> {
         let advance = self.platform.advance(face(font_id), glyph_id)?;
         let scale = scale(font_id);
+        let spacing = match spacing(font_id) {
+            0.0 => 0.0,
+            spacing => {
+                spacing * scale * self.platform.font_metrics(face(font_id)).units_per_em as f32
+            }
+        };
         Ok(Size {
-            width: advance.width * scale,
+            width: advance.width * scale + spacing,
             height: advance.height * scale,
         })
     }
@@ -324,23 +420,18 @@ impl PlatformTextSystem for SizedFonts {
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
-        if runs.iter().all(|run| run.font_id.0 < SIZED) {
-            return self.platform.layout_line(text, font_size, runs);
+        if runs.iter().all(|run| spacing(run.font_id) == 0.0) {
+            return self.layout_sized(text, font_size, runs);
         }
-        if !self.platform.bisim_sizes_runs() {
-            // The platform can't size a range of a line: the line in one
-            // size, the element's, as upstream.
-            let faces = runs
-                .iter()
-                .map(|run| FontRun {
-                    len: run.len,
-                    font_id: face(run.font_id),
-                })
-                .collect::<SmallVec<[FontRun; 8]>>();
-            return self.platform.layout_line(text, font_size, &faces);
-        }
-        let mut layout = self.platform.layout_line(text, font_size, runs);
-        mark_sized_runs(&mut layout, runs);
+        let unspaced = runs
+            .iter()
+            .map(|run| FontRun {
+                len: run.len,
+                font_id: unspaced(run.font_id),
+            })
+            .collect::<SmallVec<[FontRun; 8]>>();
+        let mut layout = self.layout_sized(text, font_size, &unspaced);
+        crate::bisim::letter_spacing::space(&mut layout, text, font_size, runs);
         layout
     }
 

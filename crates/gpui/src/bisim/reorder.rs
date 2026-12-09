@@ -111,7 +111,7 @@ pub(crate) fn needs_uax9_order(text: &str, base: LayoutDirection) -> bool {
 
 /// Whether `character` is drawn with no advance: joiners, marks and other
 /// default ignorables (UAX #9 class BN), and the bidi controls.
-fn takes_no_room(character: char) -> bool {
+pub(crate) fn takes_no_room(character: char) -> bool {
     matches!(
         unicode_bidi::bidi_class(character),
         BidiClass::BN

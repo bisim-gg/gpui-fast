@@ -1,11 +1,11 @@
 //! Everything Bisim adds to gpui-fast lives under this module: right-to-left
 //! text and layout (Persian), the glass material (`glass`), run sizes
-//! (`run_size`), where a tooltip stands (`tooltip`) and the smooth wheel
-//! (`smooth_scroll`), which glides on Bisim Glide (`glide`), sampled when
-//! each frame will be on screen (`frame_clock`), the performance
-//! monitor's core (`monitor`, exported as `gpui::bisim_monitor`), and what a
-//! keystroke event tells of its key press (`keys`, exported as
-//! `gpui::bisim_keys`).
+//! (`run_size`) and letter spacing (`letter_spacing`), where a tooltip
+//! stands (`tooltip`) and the smooth wheel (`smooth_scroll`), which glides
+//! on Bisim Glide (`glide`), sampled when each frame will be on screen
+//! (`frame_clock`), the performance monitor's core (`monitor`, exported as
+//! `gpui::bisim_monitor`), and what a keystroke event tells of its key press
+//! (`keys`, exported as `gpui::bisim_keys`).
 //!
 //! gpui-fast is a fork of Zed's GPUI that keeps merging upstream; Bisim's
 //! fork keeps merging gpui-fast the same way. So this module follows
@@ -21,6 +21,7 @@ pub(crate) mod frame_clock;
 pub(crate) mod glass;
 pub(crate) mod glide;
 pub mod keys;
+pub(crate) mod letter_spacing;
 pub(crate) mod line_notes;
 pub mod monitor;
 pub(crate) mod reorder;

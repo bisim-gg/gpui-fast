@@ -1,4 +1,4 @@
-# Bisim's changes: right-to-left text, layout and fonts, run sizes, glass, the smooth wheel, the performance monitor, and keystroke details
+# Bisim's changes: right-to-left text, layout and fonts, run sizes, letter spacing, glass, the smooth wheel, the performance monitor, and keystroke details
 
 Bisim (بی‌سیم) is a chat app whose first language is Persian. Its fork of
 gpui-fast adds what GPUI lacks for that: bidirectional text (Unicode UAX #9)
@@ -8,6 +8,8 @@ where the conflicts will be. It also adds a glass material, an element's
 background showing what is painted behind it blurred, as iOS draws its
 controls ("Liquid Glass"); see [Glass](#glass); a text run in a size of
 its own, smaller inline code inside a line; see [Run sizes](#run-sizes);
+letter spacing, as the web's `tracking-*` draws a heading; see
+[Letter spacing](#letter-spacing);
 a mouse wheel that glides, on Bisim's own motion model, Bisim Glide;
 see [Smooth wheel scrolling](#smooth-wheel-scrolling); and the core of a
 performance monitor an app shows in a window of its own, what each
@@ -292,6 +294,9 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
   text it is in, for a run in a size of its own ([Run sizes](#run-sizes)).
   Hidden from the docs, for platform crates: `gpui::bisim_sized_face` and
   `PlatformTextSystem::bisim_sizes_runs` (a method with a default body).
+- `Font::letter_spacing(em)`: the font with its characters `em` ems further
+  apart, as CSS draws `letter-spacing: <em>em`
+  ([Letter spacing](#letter-spacing)).
 - `ShapedLine::x_ranges_for_range`, `ShapedLine::paragraph_direction`,
   `WrappedLine::x_ranges_for_range`, `WrappedLine::paragraph_direction` (the
   base a line was shaped with, forced or its own), and the bidi-aware shadows
@@ -386,15 +391,15 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
 
 New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
-`direction.rs`, `frame_clock.rs`, `glass.rs`, `glide.rs`, `keys.rs`, `line_notes.rs`,
-`monitor.rs`, `reorder.rs`, `run_size.rs`, `smooth_scroll.rs`, `text_direction.rs`,
+`direction.rs`, `frame_clock.rs`, `glass.rs`, `glide.rs`, `keys.rs`, `letter_spacing.rs`,
+`line_notes.rs`, `monitor.rs`, `reorder.rs`, `run_size.rs`, `smooth_scroll.rs`, `text_direction.rs`,
 `text_hit.rs`, `tooltip.rs`, `tests/`),
 `crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `glass/mod.rs`,
-`glass/glass.hlsl`, `glass/tests.rs`, `keys.rs`, `monitor.rs`, `monitor/tests.rs`,
-`run_size.rs`, `shape.rs`, `wheel_settings.rs`),
+`glass/glass.hlsl`, `glass/tests.rs`, `keys.rs`, `letter_spacing.rs` (tests only),
+`monitor.rs`, `monitor/tests.rs`, `run_size.rs`, `shape.rs`, `wheel_settings.rs`),
 `crates/gpui/examples/bisim_rtl.rs`, `crates/gpui/examples/bisim_glass.rs`,
 `crates/gpui/examples/bisim_run_size.rs` and this page. No crate was added
-for glass or run sizes, nor for the frame clock: gpui's `windows`
+for glass, run sizes or letter spacing, nor for the frame clock: gpui's `windows`
 dependency takes the workspace's features, which already include
 `Win32_Graphics_Dwm` and `Win32_System_Performance`.
 
@@ -431,7 +436,9 @@ dependency takes the workspace's features, which already include
   batch kind needs nothing, nor does a new render target: glass reads
   whichever target is bound.
 - `platform.rs`, `PlatformTextSystem`: `bisim::run_size::SizedFonts` stands
-  between the text system and the platform and forwards every method. A
+  between the text system and the platform and forwards every method,
+  answering for sized and spaced font ids (letter spacing travels in the
+  same ids). A
   method upstream adds must be forwarded there too, one with a default body
   included, or that call is answered by the default instead of the platform
   (a required method fails to compile, a default one does not).
@@ -904,6 +911,117 @@ the font's identity (`bisim::run_size`):
 - A decoration (underline, strikethrough, background) keeps the line's
   position and height, not the run's own: a background covers the whole line
   height, as GPUI paints it for every run.
+
+## Letter spacing
+
+A font can set its characters further apart or closer together, as CSS
+draws `letter-spacing: <em>em`: Bisim's web app draws its headings with
+Tailwind's `tracking-tight` (-0.025em) and some inputs and labels with
+`tracking-wide` (0.025em) or `tracking-widest` (0.1em). GPUI has no letter
+spacing, so the native app's sign-in heading, "Log in or sign up" in Inter
+Black at 42 px, drew 338 px of ink against the web's 321.
+
+```rust
+use gpui::font;
+
+// An element's text, and the text of what it holds, as CSS inherits it:
+div().font_family(font("Inter").letter_spacing(-0.025).family)
+// Or a run of its own:
+TextRun { font: font("Consolas").letter_spacing(0.1), .. }
+```
+
+`Font::letter_spacing(em)` is the whole API. Like a run's size, it works
+wherever a font goes: `StyledText`, `InteractiveText`, `shape_line`,
+`shape_text`, `TextStyle::font_family`, an input's `.font_family(..)`.
+Spacing a spaced font replaces its spacing, as CSS does; `0` gives the
+font back without one; it composes with `Font::size_adjust` in either order
+(an em is then the run's own size).
+
+What it does, each point measured in Chrome 158 (headless, the app's own
+font files) and drawn the same way here:
+
+- Each character's spacing is added after it, the line's last character
+  included: a line of `n` characters grows by `n` gaps. "Log in or sign
+  up" in Inter Black at 42 px is 340.81 px wide without it and 322.95 with
+  it in Chrome, its 17 characters 1.05 px closer each; DirectWrite gives
+  340.80 and 322.95.
+- The gap stands on the right of its glyphs in a right-to-left run too: in
+  Chrome the leftmost glyph of a Hebrew or Persian line stays where it was
+  and the first character's gap is at the line's right end. (CSS says
+  "after" without saying which side; Chrome's widened advance is drawn
+  this way.)
+- One gap per grapheme cluster (a mark or a joiner adds none), none for a
+  character that takes no room (a bidi control, ZWNJ, ZWJ).
+- None for a letter of a cursive script (Arabic and so Persian, Syriac,
+  N'Ko, Mandaic, Mongolian, Phags-pa, Hanifi Rohingya, the scripts CSS Text
+  names), whose letters must stay joined, nor for a digit or a punctuation
+  mark inside a run of one; a space there keeps its gap. In "سلام دنیا"
+  only the space moves; in "ب.ب" and "ب1ب" nothing does; in "بAب" the A
+  does; an "@" or a digit after Persian text takes no gap either, even
+  at the start of an isolated name (`\u{2068}@Banana\u{2069}`).
+- Ligatures and contextual alternates (`liga`, `clig`, `calt`) are off in
+  spaced text unless the font's features set them, as Chrome turns them
+  off (measured with Calibri's "ffi" and Inter's "->"): here Inter's "->"
+  stays a hyphen and a greater-than sign.
+
+### How it works
+
+The spacing travels in the font's identity, as a run's size does
+(`bisim::run_size`, whose registry now keeps both): `letter_spacing` names
+a family that stands for the family at a scale and a spacing
+(`"Inter ↔-0.025em"`, `"Consolas ×0.85 ↔0.1em"`), which resolves to a font id
+of its own. So the line layout cache, recent shapes, numbers and a text
+measurement's `shapes_as` tell spacings apart unchanged. The face is
+resolved with the ligature features off (a font id of its own on every
+platform, whose font cache is keyed by the whole `Font`).
+
+The platform never sees the spacing. `SizedFonts::layout_line` hands it
+the runs with ids that carry none (the face, or the face at its scale) and
+then spaces what it returns (`bisim::letter_spacing::space`): each spaced
+grapheme's gap is given to the glyph cluster it is drawn in, the glyphs
+are walked left to right by x, each cluster moved by the gaps of the
+clusters left of it, and the line's width grown by all of them. Glyphs
+only move, so wrapping, caret stops, hit testing, `x_ranges_for_range`,
+decorations, the reordering of right-to-left text (which keeps each
+cluster's advance as the distance to the next glyph) and HarfBuzz's
+placing of Persian runs on Windows (done inside the platform, before) all
+follow, on every platform. The runs it returns carry the ids without the
+spacing, so painting and the glyph atlas see the faces they always did.
+`advance` of a spaced id adds the gap to each glyph's advance, as CSS
+counts it in a character's advance, so `LineWrapper` (truncation) measures
+spaced text as it is laid out.
+
+Seen in Bisim's native app at 100 %, in a 1264 x 792 window beside
+bisim.gg in Chrome at the same size: the sign-in heading's ink runs from
+x 414 to 734 (321 px) in both, where it ran to 751 (338 px) unspaced. In
+its code inputs (GPUI Kit's `Input`) typed text is as wide as Chrome draws
+it (a backup code in Inter at 15 px with 0.025em: 96 px of ink in both; an
+invite code in Consolas with 0.1em: 86 px in both), and a character typed
+with the caret moved into the middle lands there.
+
+### Known gaps of letter spacing
+
+- Ems only: a spacing in pixels (`letter-spacing: 1px`) has no API.
+- It rides in the font's family, so a `font_family` set on an element
+  inside a spaced one replaces it, where CSS keeps `letter-spacing` as a
+  property of its own: the inner element spaces its own family again.
+- `advance` adds the gap to every glyph of a spaced font, a cursive letter's
+  too, which shaping does not: `LineWrapper` (truncation with an ellipsis)
+  over spaced Persian measures it wider than it is.
+- Persian inside spaced text keeps its ligatures here: HarfBuzz places a
+  right-to-left run on Windows (`gpui_windows::bisim::shape`) with its
+  own default features. Chrome shapes it otherwise in spaced text (in
+  Vazirmatn "پیام" comes out 0.7 px narrower than in plain), most likely
+  with its ligatures off as for Latin; not looked into further.
+  Bisim spaces Persian nowhere (the web's tracking is `ltr:` only).
+- Which characters are cursive is read from their Unicode blocks, less the
+  punctuation in Arabic's that has no script of its own, not from the
+  Unicode script property; a character with no script of its own takes the
+  script of the text before it (after it at the start), as a shaper
+  splits script runs.
+- GPUI's own number shaping (`fast::number_shaping`) does not take a
+  spaced line: it compares the runs it gets back with the id it asked for,
+  which differ, and leaves the line to the platform, which spaces it.
 
 ## Smooth wheel scrolling
 
@@ -1836,6 +1954,23 @@ builds a `KeystrokeEvent` itself fills them.
   selection), a paragraph with sized runs wrapped at a width (rows within
   it but for a space hanging at a row's end, every caret position mapping
   back), and a sized font's metrics.
+- Letter spacing: `cargo test -p gpui --features test-support --lib
+  letter_spacing` (the family a spaced font names, spacing and sizing in
+  either order, ligatures off unless set, which characters take spacing as
+  measured in Chrome, glyphs moved left to right with each gap on its
+  cluster's right in a right-to-left run too, a cluster's graphemes, a
+  sized run spaced in its own ems, and the platform getting the face
+  without the spacing and the ligatures off) and `cargo test -p
+  gpui_windows --lib bisim::letter_spacing`, on DirectWrite itself with the
+  app's fonts (beside this repository or `BISIM_FONTS_DIR`; skipped without
+  them): the sign-in heading as wide as Chrome's, a Latin word in a
+  Persian paragraph spaced while the Persian keeps its glyphs and joins, a
+  Hebrew line's gaps and caret stops, a wrapped Hebrew and a wrapped
+  Persian paragraph with a Latin word (rows within the width, every caret
+  position mapping back), a name isolated in a Persian sentence (the gaps
+  Chrome gives it, the caret walking the name), lines of digits, a
+  paragraph wrapping where its gaps take it, a sized run spaced in its own
+  ems, and Inter's arrow not drawn.
 - Smooth wheel scrolling: `cargo test -p gpui --features test-support --lib
   bisim::tests::smooth_scroll`. `smooth_scroll.rs` checks the glide as the
   wheel drives it, notches at their dispatch instants and frames at their
