@@ -2113,7 +2113,15 @@ back. In Bisim's app every tooltip did.
   in the window's pixels (outside it), its button the one held. The point
   the last move named is set to it, so the pointer coming back in where it
   went out is not dropped as a repaint's move (`handle_mouse_move_msg`
-  drops a move to the last point).
+  drops a move to the last point). None goes either while the window holds
+  the mouse capture (a button pressed in it is still down, `GetCapture`):
+  GPUI Kit ends a text selection, an input's drag and a resize handle's
+  drag on `MouseExited`, so a leave sent mid drag would cut a drag that
+  goes past the window's edge (seen with a posted leave in the middle of a
+  posted drag over a message in Bisim's app, 2026-12-10: the selection
+  stopped there). Whether Windows sends a leave while the capture is held
+  was not seen; if it does, a hover can stay lit after a drag let go
+  outside the window, as before.
 - **A tooltip ends with it** (`bisim::tooltip::end_on_exit`): upstream ends
   a tooltip only on a mouse move off its element, and checks a shown one at
   paint against the last point the pointer was seen, which `MouseExited`
@@ -2137,7 +2145,8 @@ bisim::tests::tooltip` (a shown tooltip and the hover under it end as the
 pointer leaves and come back as it returns where it went out; a tooltip
 waiting to show never shows once it left; both fail without
 `end_on_exit`), `cargo test -p gpui_windows --lib bisim::pointer` (which
-leave is the pointer leaving; a posted pointer arms no tracking). The real
+leave is the pointer leaving, never while the window holds the capture;
+a posted pointer arms no tracking). The real
 cursor leaving a window on the screen was not tried: the leave was seen in
 Bisim's app with posted messages (its README).
 

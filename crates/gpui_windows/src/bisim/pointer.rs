@@ -7,7 +7,10 @@
 //! now ends in a `MouseExited` when the real cursor is off the window: not
 //! when it moved between the client area and the title bar (each sends the
 //! other's leave while the cursor stays on the window), nor onto a child of
-//! the window.
+//! the window, nor while the window holds the mouse capture (a button
+//! pressed in it and still down): a drag that goes past the window's edge
+//! keeps going, as GPUI Kit ends a text selection, an input's drag and a
+//! resize on `MouseExited`.
 //!
 //! Under `gpui::bisim_pointer::set_posted_input` the pointer is a test
 //! driver's posted messages to a window kept off the screen: no tracking is
@@ -21,8 +24,8 @@ use windows::Win32::{
     Graphics::Gdi::ScreenToClient,
     UI::{
         Input::KeyboardAndMouse::{
-            GetKeyState, TME_QUERY, TRACKMOUSEEVENT_FLAGS, VIRTUAL_KEY, VK_LBUTTON, VK_MBUTTON,
-            VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+            GetCapture, GetKeyState, TME_QUERY, TRACKMOUSEEVENT_FLAGS, VIRTUAL_KEY, VK_LBUTTON,
+            VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
         },
         WindowsAndMessaging::{GA_ROOT, GetAncestor, GetCursorPos, WindowFromPoint},
     },
@@ -42,15 +45,18 @@ fn tracking_for(posted: bool, flags: TRACKMOUSEEVENT_FLAGS) -> TRACKMOUSEEVENT_F
 
 /// Whether a leave Windows sent means the pointer left the window, the real
 /// cursor being on the window (`Some(true)`), off it, or where it is not
-/// known (`None`: the leave is taken at its word).
-fn left(posted: bool, cursor_on_window: Option<bool>) -> bool {
-    posted || cursor_on_window != Some(true)
+/// known (`None`: the leave is taken at its word). Never while the window
+/// holds the mouse capture (`captured`): a drag past its edge goes on, and
+/// GPUI Kit ends a drag on `MouseExited`.
+fn left(posted: bool, cursor_on_window: Option<bool>, captured: bool) -> bool {
+    posted || (!captured && cursor_on_window != Some(true))
 }
 
 /// After upstream's handling of a leave (`handled`, its answer), sends
 /// `MouseExited` to the window when the pointer left it.
 pub(crate) fn leave(handled: Option<isize>, inner: &WindowsWindowInner, hwnd: HWND) -> Option<isize> {
-    if !left(gpui::bisim_pointer::posted_input(), cursor_on(hwnd)) {
+    let captured = unsafe { GetCapture() } == hwnd;
+    if !left(gpui::bisim_pointer::posted_input(), cursor_on(hwnd), captured) {
         return handled;
     }
     let scale = inner.state.scale_factor.get();
@@ -114,15 +120,26 @@ mod tests {
     #[test]
     fn a_leave_is_the_pointer_leaving_only_with_the_cursor_off_the_window() {
         // Off the window: left.
-        assert!(left(false, Some(false)));
+        assert!(left(false, Some(false), false));
         // Still on it: a move between the client area and the title bar,
         // or onto a child window.
-        assert!(!left(false, Some(true)));
+        assert!(!left(false, Some(true), false));
         // Where the cursor is cannot be read: the leave is taken at its word.
-        assert!(left(false, None));
+        assert!(left(false, None, false));
         // A posted pointer's leave is the driver's own.
-        assert!(left(true, Some(true)));
-        assert!(left(true, Some(false)));
+        assert!(left(true, Some(true), false));
+        assert!(left(true, Some(false), false));
+    }
+
+    #[test]
+    fn a_drag_past_the_windows_edge_is_not_the_pointer_leaving() {
+        // The window holds the capture (a button pressed in it is down): a
+        // selection, an input's drag or a resize goes on past the edge.
+        assert!(!left(false, Some(false), true));
+        assert!(!left(false, None, true));
+        assert!(!left(false, Some(true), true));
+        // A posted pointer's leave is still the driver's own.
+        assert!(left(true, Some(false), true));
     }
 
     #[test]
