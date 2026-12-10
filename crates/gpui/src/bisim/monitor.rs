@@ -14,7 +14,9 @@
 //!   present took (`present_timer`, a guard around the window's present),
 //!   with the swap chain's present call inside it, its time on the clock and
 //!   the main thread's cycles in it, which the window's renderer reports
-//!   inside it ([`Presents::call`], [`PresentCall`]);
+//!   inside it ([`Presents::call`], [`PresentCall`]), and how many of the
+//!   presents its display can show, at most one a refresh
+//!   ([`Presents::shown`]);
 //! - for each window, the time each part of the app took ([`parts`]): its own
 //!   time, the time of the parts inside it and of the layout solve taken
 //!   out (see [`part`]), from the window's first frame that times its
@@ -317,6 +319,16 @@ impl PresentCall {
 pub struct Presents {
     /// Presents, with a frame drawn before them or not (an animation).
     pub count: u64,
+    /// Of `count`, the frames the window's display can show: a display
+    /// shows at most one new frame a refresh, and a swap chain that presents
+    /// faster (Windows' presents do not wait for one) has the frames between
+    /// replaced unseen. Each present counts for the share of a refresh that
+    /// passed since the one before, whole once a refresh did, at the refresh
+    /// interval of the window's display as its last frame read it
+    /// ([`ShownFrames`]); with none read, each counts whole. Whole frames, the
+    /// part of one carried to the next present. What a display could show:
+    /// a window covered, or on no display, counts as one shown.
+    pub shown: u64,
     /// Their time on the clock, summed: the CPU's work, the swap chain's
     /// present calls included (`call`).
     pub time: Duration,
@@ -336,6 +348,67 @@ pub fn presents(window: WindowId) -> Presents {
             .and_then(|recorder| recorder.find(window))
             .map_or_else(Presents::default, |record| record.presents)
     })
+}
+
+/// How far a present may come early after a late one and still count whole,
+/// in refreshes: one. A window presenting once a refresh, early and late in
+/// turn, shows every frame: none is taken for one replaced unseen. Half a
+/// refresh lost frames of a 144 Hz window jittering 2 ms either way.
+const SHOWN_SLACK: f64 = 1.0;
+
+/// Counts the frames a display can show of a window's presents
+/// ([`Presents::shown`]): at most one a refresh. A display shows a new frame
+/// at each refresh, and of the presents between two refreshes only the last;
+/// where its refreshes fall is not known (the compositor's clock can be
+/// another display's), so the count does not depend on it. Presents spend
+/// refreshes: each refresh that passes gives one, up to 1 + [`SHOWN_SLACK`]
+/// kept, and a present counts for what it finds, a whole frame at most. So
+/// presents once a refresh, early or late by up to half of one, count one
+/// each; presents faster count the refreshes that passed (109 a second on a
+/// 60 Hz display count 60); presents further apart count one each; and over
+/// any stretch the count is never more than its refreshes and 2 (two
+/// presents at once after a pause count two).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ShownFrames {
+    /// The refreshes the next present can spend.
+    room: f64,
+    /// When the last present was.
+    last: Option<Instant>,
+    /// The frames counted, a part of one included.
+    total: f64,
+}
+
+impl ShownFrames {
+    /// A present at `at`, on a display that refreshes every `interval`
+    /// (`None`, or zero, where it is not known: the present counts whole).
+    /// Returns its share of a frame, 0 to 1. A present that comes before the
+    /// last (a clock read late) finds no refresh passed.
+    pub(crate) fn present(&mut self, at: Instant, interval: Option<Duration>) -> f64 {
+        let full = 1.0 + SHOWN_SLACK;
+        let share = match interval.filter(|interval| !interval.is_zero()) {
+            None => {
+                self.room = full;
+                1.0
+            }
+            Some(interval) => {
+                let passed = self.last.map_or(full, |last| {
+                    at.saturating_duration_since(last).as_secs_f64() / interval.as_secs_f64()
+                });
+                let room = (self.room + passed).min(full);
+                let share = room.min(1.0);
+                self.room = room - share;
+                share
+            }
+        };
+        self.last = Some(self.last.map_or(at, |last| last.max(at)));
+        self.total += share;
+        share
+    }
+
+    /// The whole frames counted so far.
+    pub(crate) fn whole(&self) -> u64 {
+        self.total as u64
+    }
 }
 
 /// The time a part of the app has taken in a window since the monitor turned
@@ -715,6 +788,10 @@ struct WindowRecord {
     /// Whether the last frame kept has had its present.
     awaiting_present: bool,
     presents: Presents,
+    /// The refresh interval of the window's display as its last frame read
+    /// it, which its presents are counted against ([`Presents::shown`]).
+    refresh: Option<Duration>,
+    shown: ShownFrames,
     parts: Vec<PartTime>,
 }
 
@@ -726,6 +803,8 @@ impl WindowRecord {
             frames: VecDeque::new(),
             awaiting_present: false,
             presents: Presents::default(),
+            refresh: None,
+            shown: ShownFrames::default(),
             parts: Vec::new(),
         }
     }
@@ -759,12 +838,14 @@ pub(crate) fn frame_drawn(window: &mut Window, cx: &mut App) {
 fn keep_frame(window: &mut Window, cx: &App) {
     let id = window.handle.window_id();
     let now = counters(window);
+    let refresh = window.refresh_interval(cx);
     let kept = RECORDER.with_borrow_mut(|recorder| {
         let Some(recorder) = recorder.as_mut() else {
             return false;
         };
         recorder.forget_closed(window, cx);
         let record = recorder.window(id);
+        record.refresh = refresh;
         if let Some(last) = record.last.replace(now) {
             if record.frames.capacity() == 0 {
                 record.frames.reserve_exact(FRAMES);
@@ -876,7 +957,8 @@ impl Drop for PresentTimer {
         let Some((window, started_at)) = self.0.take() else {
             return;
         };
-        let time = started_at.elapsed();
+        let ended_at = Instant::now();
+        let time = ended_at.saturating_duration_since(started_at);
         RECORDER.with_borrow_mut(|recorder| {
             let Some(recorder) = recorder.as_mut() else {
                 return;
@@ -890,6 +972,8 @@ impl Drop for PresentTimer {
             let record = recorder.window(window);
             record.presents.count += 1;
             record.presents.time += time;
+            record.shown.present(ended_at, record.refresh);
+            record.presents.shown = record.shown.whole();
             if let Some(call) = call {
                 record.presents.call.add(call);
             }
