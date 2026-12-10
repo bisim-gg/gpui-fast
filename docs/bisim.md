@@ -484,7 +484,7 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui_windows/src/events.rs`, keystroke details | `handle_keydown_msg` dispatches inside `gpui::bisim_keys::with_physical_key`, the key named by `bisim::keys::physical_key` (two lines in place of one); a key with no key-down returns `bisim::keys::lock_key_down` in place of `Some(1)`, and one line after the dispatch takes `bisim::keys::caps_lock_down` | the number pad's keys named on Windows; key-downs for Caps Lock, Print Screen and Pause for an app that asks |
 | `crates/gpui/src/elements/div.rs`, the pointer leaving | `register_tooltip_mouse_handlers` registers `bisim::tooltip::end_on_exit` (one line) | a tooltip, shown or waiting to show, ends as the pointer leaves the window |
 | `crates/gpui/src/gpui.rs`, the pointer leaving | `pub use bisim::pointer as bisim_pointer;` | public API |
-| `crates/gpui_windows/src/events.rs`, the pointer leaving | `WM_MOUSELEAVE` and `WM_NCMOUSELEAVE` hand upstream's answer to `bisim::pointer::leave`; `start_tracking_mouse` asks `bisim::pointer::tracking` for its flags | `MouseExited` when the real cursor is off the window; no tracking of the real cursor while the pointer is posted |
+| `crates/gpui_windows/src/events.rs`, the pointer leaving | `WM_MOUSELEAVE` and `WM_NCMOUSELEAVE` hand the message and upstream's answer to `bisim::pointer::leave`; `start_tracking_mouse` asks `bisim::pointer::tracking` for its flags, and is `pub(crate)` so `leave` can arm the tracking again | `MouseExited` when the real cursor is off the window; the tracking armed again at once when it is still on it; no tracking of the real cursor while the pointer is posted |
 | `crates/gpui/src/taffy.rs`, pixel snapping | `layout_bounds` snaps the absolute edges through `bisim::snap::round`; `AbsoluteLength::to_taffy` hands layout `bisim::snap::length`; `snap_measured_size_to_device_pixels` is `bisim::snap::measured` (three one-line hooks; three `util` imports dropped) | fractions kept through layout, edges snapped half up, as Chrome ([Pixel snapping](#pixel-snapping)) |
 | `crates/gpui/src/window.rs`, pixel snapping | `pixel_snap` and `snap_bounds` round through `bisim::snap::device` (one-line hooks) | the same |
 | `crates/gpui/src/elements/div.rs`, `fast/layers/wheel.rs`, pixel snapping | a scroll container's padding, where its scroll range is worked out, is `bisim::snap::scroll_padding` (one line each); a test's box is 50.5 px (`bisim` note) | a box its content fits in layout does not scroll, wherever it stands |
@@ -2239,7 +2239,21 @@ back. In Bisim's app every tooltip did.
   `WindowFromPoint` and its root window): a leave that Windows sends as the
   pointer moves between the client area and the title bar, or onto a child
   window, keeps the cursor on the window and sends none, and the move that
-  follows hit tests where the pointer is. Its position is the real cursor's
+  follows hit tests where the pointer is. Such a leave also ends Windows'
+  tracking, and upstream armed it again only at the next move to the
+  window, so a pointer whose next report was already off the window (a
+  quick exit up through the title bar or the top resize edge, about two
+  reports across the bar) never got another leave, and the button it lit
+  stayed lit (a review of 2026-12-10 traced it; not seen). Since then such
+  a leave arms the tracking again at once, for the side the cursor crossed
+  to (`bisim::pointer::rearm`: a client leave means the title bar now, a
+  non-client one the client area), through upstream's
+  `start_tracking_mouse`, which marks the window hovered again; not while
+  the window holds the capture (the drag's own moves arm it), and not with
+  the cursor over a child window or where it cannot be read, where Windows
+  would answer with a leave at once. One re-arm of each side at most is
+  made with the cursor at one point (`Rearms`), so a leave Windows answers
+  a re-arm with at once never loops ahead of the input waiting. Its position is the real cursor's
   in the window's pixels (outside it), its button the one held. The point
   the last move named is set to it, so the pointer coming back in where it
   went out is not dropped as a repaint's move (`handle_mouse_move_msg`
@@ -2276,9 +2290,13 @@ pointer leaves and come back as it returns where it went out; a tooltip
 waiting to show never shows once it left; both fail without
 `end_on_exit`), `cargo test -p gpui_windows --lib bisim::pointer` (which
 leave is the pointer leaving, never while the window holds the capture;
-a posted pointer arms no tracking). The real
+a posted pointer arms no tracking; a leave with the cursor still on the
+window arms the side it crossed to, never on a child window, while the
+capture is held or while the pointer is posted, and once of each side at
+one cursor point). The real
 cursor leaving a window on the screen was not tried: the leave was seen in
-Bisim's app with posted messages (its README).
+Bisim's app with posted messages (its README), and under them a leave is
+always the pointer leaving, so the re-arm is unit tested only.
 
 ## Pixel snapping
 

@@ -112,7 +112,7 @@ impl WindowsWindowInner {
             WM_DESTROY => self.handle_destroy_msg(handle),
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
-                crate::bisim::pointer::leave(self.handle_mouse_leave_msg(), self, handle)
+                crate::bisim::pointer::leave(msg, self.handle_mouse_leave_msg(), self, handle)
             }
             WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
             // Treat double click as a second single click, since we track the double clicks ourselves.
@@ -1451,7 +1451,7 @@ impl WindowsWindowInner {
         }
     }
 
-    fn start_tracking_mouse(&self, handle: HWND, flags: TRACKMOUSEEVENT_FLAGS) {
+    pub(crate) fn start_tracking_mouse(&self, handle: HWND, flags: TRACKMOUSEEVENT_FLAGS) {
         if !self.state.hovered.get() {
             self.state.hovered.set(true);
             unsafe {
