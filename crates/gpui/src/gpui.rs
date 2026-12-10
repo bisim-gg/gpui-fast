@@ -188,6 +188,9 @@ pub use util::{FutureExt, Timeout};
 pub use view::*;
 pub use window::*;
 
+// Bisim: a notification's picture and staying (`docs/bisim.md`).
+pub use bisim::toast as bisim_toast;
+
 #[cfg(not(target_family = "wasm"))]
 pub use pollster::block_on;
 
