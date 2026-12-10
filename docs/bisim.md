@@ -322,6 +322,13 @@ prints Persian test strings, which the console's code page cannot.
   `physical_key`. Key-downs for Caps Lock, Print Screen and Pause, which
   Windows' platform dispatches none of, only for an app that asks (opt-in,
   Bisim's app does). See [Keystroke details](#keystroke-details).
+- **Moving pictures at their own pace** (`bisim::moving_image`, ours,
+  2026-12-10): `img` showing a picture of more than one frame (a GIF, an
+  animated WebP) wakes the view holding it once a frame, when the frame's
+  own delay runs out, instead of asking for an animation frame on every
+  layout. The view is rendered about ten times a second for a GIF of
+  100 ms frames, not at the display's rate, and a list or a scrolling div
+  showing one keeps its scroll layer. See [Moving pictures](#moving-pictures).
 
 ## New public API
 
@@ -478,11 +485,12 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/elements/div.rs`, the pointer leaving | `register_tooltip_mouse_handlers` registers `bisim::tooltip::end_on_exit` (one line) | a tooltip, shown or waiting to show, ends as the pointer leaves the window |
 | `crates/gpui/src/gpui.rs`, the pointer leaving | `pub use bisim::pointer as bisim_pointer;` | public API |
 | `crates/gpui_windows/src/events.rs`, the pointer leaving | `WM_MOUSELEAVE` and `WM_NCMOUSELEAVE` hand upstream's answer to `bisim::pointer::leave`; `start_tracking_mouse` asks `bisim::pointer::tracking` for its flags | `MouseExited` when the real cursor is off the window; no tracking of the real cursor while the pointer is posted |
+| `crates/gpui/src/elements/img.rs`, moving pictures | `ImgState::bisim_wake` (`bisim::moving_image::FrameWake`) and its initial value; the frame's time read from `bisim::moving_image::now` (the executor's clock) in place of `Instant::now()`; upstream's `request_animation_frame` while the picture has more than one frame replaced by `bisim::moving_image::wake` (five lines in place of six) | the view holding a moving picture is woken once a frame at the frame's delay, not on every frame the display shows, and a scroll container around it keeps its layer ([Moving pictures](#moving-pictures)) |
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
 
 New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `chips.rs`, `decorations.rs`,
 `direction.rs`, `frame_clock.rs`, `glass.rs`, `glide.rs`, `keys.rs`, `letter_spacing.rs`,
-`line_notes.rs`, `monitor.rs`, `pointer.rs`, `reorder.rs`, `run_size.rs`, `smooth_scroll.rs`,
+`line_notes.rs`, `monitor.rs`, `moving_image.rs`, `pointer.rs`, `reorder.rs`, `run_size.rs`, `smooth_scroll.rs`,
 `text_direction.rs`, `text_hit.rs`, `tooltip.rs`, `tests/`),
 `crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `chips.rs` (tests only), `glass/mod.rs`,
 `glass/glass.hlsl`, `glass/tests.rs`, `keys.rs`, `letter_spacing.rs` (tests only),
@@ -599,6 +607,14 @@ dependency takes the workspace's features, which already include
   `present_timer`'s guard). If upstream presents from somewhere else, the
   frame must be ended there, and the guard's marks must stay right before
   and right after the swap chain's present.
+- `elements/img.rs`, `Img::request_layout`: `bisim::moving_image::wake`
+  stands where upstream asked for an animation frame, after the frame to
+  show is picked, and is handed that frame's delay, `ImgState`'s
+  `last_frame_time` (which it may set to now) and `bisim_wake`. If upstream
+  changes how a frame is picked (`frame_index`, `last_frame_time`), `plan`
+  must follow it; if it asks for an animation frame anywhere again, a list
+  showing a moving picture loses its layer, which
+  `a_list_showing_a_moving_picture_keeps_its_layer` shows.
 
 ## GPUI Kit
 
@@ -2222,6 +2238,72 @@ leave is the pointer leaving, never while the window holds the capture;
 a posted pointer arms no tracking). The real
 cursor leaving a window on the screen was not tried: the leave was seen in
 Bisim's app with posted messages (its README).
+
+## Moving pictures
+
+(2026-12-10.) Upstream's `img` asks for an animation frame on every layout
+while its picture has more than one frame (and has an id, the window is
+active and motion is not reduced). That notifies the view being rendered on
+the next frame the display shows, 60 to 280 times a second, which renders
+everything it holds again only to find, most of the time, that the frame's
+delay has not run out. In Bisim's app that view is the channel's, whose
+message list is not a view of its own, so every visible message was built
+again at the display's rate for as long as an animated emoji, sticker, GIF
+or animated WebP was on screen, with nothing else happening. The request
+also made the list's scroll layer ineligible
+(`fast::layers::invalidate::animation_frame_requested`), so a glide over
+the channel drew every row on every frame.
+
+- **One wake a frame** (`bisim::moving_image::wake`): the picture's element
+  state keeps a task (`FrameWake`, shaped like upstream's `LOADING_DELAY`
+  task beside it) that sleeps until the frame shown is due to change and
+  then notifies the view laid out with it, once. A layout before that time
+  keeps the task; one that finds the frame changed replaces it; it is
+  dropped with the element state, and when the picture stops moving (the
+  window inactive, motion reduced, one frame), which upstream's `img`
+  already notes by clearing `last_frame_time`. A wake that comes while the
+  window is inactive or motion is reduced notifies nothing; activation and
+  a change of reduced motion draw the window again anyway, and the picture
+  starts from there. The timer is checked against the clock before it
+  notifies, since a timer can end a little early and the layout would then
+  keep the frame and wake nothing.
+- **Late frames are not caught up** (`plan`): upstream's `img` moves on one
+  frame a layout, keeping the time it was behind. Asked to wake at once for
+  each frame it is behind (a row kept from a layer, a busy thread, a window
+  back from the background), it would play the missed frames as fast as
+  frames are drawn; a frame that is already past its time when laid out
+  counts as shown from now, and the next waits its whole delay.
+- **No delay** (`SOONEST`): a frame of 0 ms, which upstream moves on from
+  at every layout, wakes its view 1 ms after it showed, about once a frame
+  on a display, and never in a loop of its own (a test's clock stands still
+  until the test moves it). Bisim's app plays a frame of 10 ms or less for
+  100 ms, as the browser does, before it reaches `img`.
+- **The frame's time** is read from the executor's clock (`now`), the wall
+  clock outside tests, so a test moves pictures by moving its clock.
+
+What is rendered again at each wake is still the whole view holding the
+picture. An app that wants only the picture's row built again puts the
+picture, or the row, in a view of its own: the wake then notifies that view
+alone, and a list composited from its layer renders that row alone
+(`a_moving_picture_in_a_row_view_renders_its_row_alone`).
+
+Tests: `cargo test -p gpui --features test-support --lib
+bisim::tests::moving_image`: the view rendered once at each frame's own
+delay (100, 50 and 200 ms) and not before, with no animation frame asked
+for; a draw for something else before the frame is due keeps the wake; a
+view kept from the last frame (another view changed) keeps it too; nothing
+wakes an inactive window or one with reduced motion, a wake already pending
+then included, and the picture moves again after; a picture laid out late
+moves on one frame and waits its whole delay; frames of no delay move on
+with the clock; a list showing a moving picture stays composited from its
+layer while the picture moves and while it scrolls, and a picture in a row
+that is a view of its own renders that row alone; a picture held in the
+layer past the rows shown is moving when scrolled into view. With
+upstream's request for an animation frame put back, six of the ten fail
+(the list's layer bypassed, a frame asked for). `fast::tests::layers`'
+`an_animation_frame_requested_inside_the_content_makes_it_ineligible`
+stays as it is: an animation frame asked for inside a container still
+makes it ineligible; `img` no longer asks for one.
 
 ## Tests
 

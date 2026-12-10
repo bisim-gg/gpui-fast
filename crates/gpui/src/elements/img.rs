@@ -250,6 +250,7 @@ struct ImgState {
     frame_index: usize,
     last_frame_time: Option<Instant>,
     started_loading: Option<(Instant, Task<()>)>,
+    bisim_wake: crate::bisim::moving_image::FrameWake,
 }
 
 /// The image layout state between frames
@@ -288,6 +289,7 @@ impl Element for Img {
                     frame_index: 0,
                     last_frame_time: None,
                     started_loading: None,
+                    bisim_wake: Default::default(),
                 })
             });
 
@@ -316,7 +318,7 @@ impl Element for Img {
                                 state.frame_index = state.frame_index.min(max_frame_index);
                                 if frame_count > 1 && !cx.reduce_motion() {
                                     if window.is_window_active() {
-                                        let current_time = Instant::now();
+                                        let current_time = crate::bisim::moving_image::now(cx);
                                         if let Some(last_frame_time) = state.last_frame_time {
                                             let elapsed = current_time - last_frame_time;
                                             let frame_duration =
@@ -375,12 +377,11 @@ impl Element for Img {
                                 };
                             }
 
-                            if global_id.is_some()
-                                && data.frame_count() > 1
-                                && window.is_window_active()
-                                && !cx.reduce_motion()
-                            {
-                                window.request_animation_frame();
+                            if let Some(state) = &mut state {
+                                let delay = data.delay(frame_index);
+                                let wake = &mut state.bisim_wake;
+                                let shown = &mut state.last_frame_time;
+                                crate::bisim::moving_image::wake(wake, shown, delay, window, cx);
                             }
                         }
                         Some(_err) => {

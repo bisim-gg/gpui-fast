@@ -10,6 +10,7 @@ mod glass;
 mod glide;
 mod keys;
 mod monitor;
+mod moving_image;
 mod reorder;
 mod run_size;
 mod smooth_scroll;
