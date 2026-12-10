@@ -2692,6 +2692,25 @@ Bisim's app with posted messages (its README).
   took 4.6 to 5.8 ms at the 99th percentile, against a budget of 3.5 ms,
   measured while the machine was under load. Not measured idle, at 60 Hz,
   at 150% scale or on a slow machine.
+- Smooth wheel: a glide over Bisim's message list that the scroll trace
+  counts as `composite` still renders about 46 of the rows its layer holds
+  again on every frame, and paints them again (measured 2026-12-10 at
+  280 Hz, a channel of 321 messages, wheel turns posted at a person's pace:
+  a frame's work about 5 ms at the median and 6.3 to 6.6 at the 95th
+  percentile, the main thread 97% busy). Each row reads GPUI Kit's `WindowSelectionState`, which
+  Kit's `TextSelectionLayer` updates as it is prepainted, every time the
+  view around it (Kit's `Root`) is drawn again, and an update while the
+  window draws is a write (`fast::dependencies::note_update`), so
+  `changed_rows` finds every row changed. `Root` is drawn again on every
+  frame any view inside it is: its splice falls back when a deferred draw
+  lies outside the dirty views (`splice_layout`), and Kit's toasts are
+  always deferred. With Kit reading that state before it updates it (tried
+  in a local copy of Kit, its own repository, and not kept), the rows
+  rendered a frame fell from 46 to 0.02 and a frame's work from 5.0 to
+  1.3 ms at the median.
+  Letting a splice copy a deferred draw outside its gaps when nothing it
+  read changed would end it here too, but that decides what popups and
+  toasts show from one frame to the next, and was not tried.
 - Smooth wheel: in Bisim's app, the conversation list and the Settings
   pages were not seen compositing while they glide. Since an image
   cache's lookup is asked through `fast::dependencies::query`, a glide over
