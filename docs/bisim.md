@@ -2281,6 +2281,14 @@ the channel drew every row on every frame.
 - **The frame's time** is read from the executor's clock (`now`), the wall
   clock outside tests, so a test moves pictures by moving its clock.
 
+Measured in Bisim's app (2026-12-10, its README has the run): a channel
+showing five moving pictures (frames of 80, 100, 100, 150 and 200 ms),
+idle, the window active, on a 280 Hz display: before, 268 frames drawn and
+presented a second and the main thread 86% busy; after, 23 a second (the
+times those frames change) and 7 to 9%, the pictures changing 12.4, 9.7,
+6.9 and 4.8 times a second as their delays say. A glide over the channel
+drew from the list's layer on 109 of 114 frames, against none of 86 before.
+
 What is rendered again at each wake is still the whole view holding the
 picture. An app that wants only the picture's row built again puts the
 picture, or the row, in a view of its own: the wake then notifies that view
