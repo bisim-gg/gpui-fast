@@ -1913,20 +1913,28 @@ reports both at each present, while the monitor is on.
   cannot say what a window on another display shows. Their refresh counts
   ran at the compositor's clock (280 Hz there), not the window's display's.
 - **A window can draw and present faster than its display refreshes**
-  (measured 2026-12-10, with a trace patch not kept in the fork: four displays, the
-  main one at 280 Hz, the window belonging to a 60 Hz one): gpui_windows'
-  frames are paced by `DwmFlush` (`vsync.rs`, `fast/frame_schedule.rs`),
-  which returns at the compositor's next composition, on the main
-  display's clock (`DwmGetCompositionTimingInfo` gave a period of 3.57 ms),
-  not on the window's display. A glide at a person's pace (a notch every
-  150 ms) drew and presented 105 to 109 times a second (present gaps p50
-  6.3 to 6.9 ms, never closer than one composition), and 137 to 156 with
-  the monitor open, of which the 60 Hz display can show 60; the main thread
-  was 97% busy. Typing (a key every 150 ms: 6 a second; a burst every
-  15 ms: 25) and drags (37 moves a second: 39 a second) stayed under 60.
-  Only a posted burst (wheel notches 8 ms apart) presented closer than a
-  composition (9 of 133 gaps), GPUI's present-only frames after high rate
-  input. On a single display, or where the window's display is the main
+  (measured 2026-12-10 on Bisim's app, four displays, the main one at
+  280 Hz): gpui_windows' frames are paced by `DwmFlush` (`vsync.rs`,
+  `fast/frame_schedule.rs`), which returns at the compositor's next
+  composition, on the main display's clock (`DwmGetCompositionTimingInfo`
+  gave a period of 3.57 ms), whatever display the window is on. A trace
+  (a patch not kept in the fork; the window belonging to the 280 Hz main
+  display, the monitor closed): idle, 2 frames a second; a glide at a
+  person's pace (a notch every 150 ms) drew and presented 105 to 109 times
+  a second, present gaps p50 6.3 to 6.9 ms and never closer than one
+  composition; a key every 150 ms, 6 a second, every 15 ms, 25; a drag of
+  37 moves a second, 39. Only a posted burst (wheel notches 8 ms apart)
+  presented closer than a composition (9 of 133 gaps), GPUI's
+  present-only frames after high rate input. With the window belonging
+  to a 60 Hz display beside it (the monitor open, read from its rows): a
+  glide presented 105 to 156 times a second (the rows read 105, 112 and
+  141; a trace of two glides averaged 156 and 137; the main thread 95 to
+  97% busy; why the runs differ was not looked into); a drag of about
+  115 moves a second presented 117 times a second, one of about 225,
+  171, each frame drawn (none present-only); the display can show 60. In that trace the vsync worker woke about 200 times a
+  second, against 108 to 122 with the monitor closed, and the monitor's
+  window was invalidated 87 to 135 times a second while it drew under
+  once. On a single display, or where the window's display is the main
   one, the clock is the window's own and nothing is wasted. Not changed:
   pacing a window by its own display's refreshes needs that display's
   vblank (`IDXGIOutput::WaitForVBlank` on its output, one worker serving
