@@ -97,14 +97,31 @@ pub(crate) fn drag_rows(line: &WrappedLine) -> Vec<DragRow> {
                 by_x(&a.position.x, &b.position.x)
                     .then_with(|| draws(text, a.index).cmp(&draws(text, b.index)))
             });
+            // The row's end: before the spaces hanging at a soft wrap, and
+            // a mark opening an isolate after them (the isolate begins on
+            // the next row).
             let end = if row_ix < last_row {
-                let shown = text
-                    .get(row.logical.clone())
-                    .map_or(0, |shown| shown.trim_end_matches(char::is_whitespace).len());
+                let shown = text.get(row.logical.clone()).map_or(0, |shown| {
+                    shown
+                        .trim_end_matches(|c: char| c.is_whitespace() || opens_isolate(c))
+                        .len()
+                });
                 row.logical.start + shown
             } else {
                 row.logical.end
             };
+            // Each character's level once the row is a line of its own (UAX
+            // #9 L1, as the row was reordered): a tab or the spaces at its
+            // end take the paragraph's.
+            let mut levels = bidi.levels.clone();
+            for paragraph in &bidi.paragraphs {
+                let start = paragraph.range.start.max(row.logical.start);
+                let end = paragraph.range.end.min(row.logical.end);
+                if start < end && text.is_char_boundary(start) && text.is_char_boundary(end) {
+                    let line = bidi.reordered_levels(paragraph, start..end);
+                    levels[start..end].copy_from_slice(&line[start..end]);
+                }
+            }
             let mut glyph_starts = row_glyphs
                 .iter()
                 .map(|glyph| glyph.index)
@@ -156,10 +173,7 @@ pub(crate) fn drag_rows(line: &WrappedLine) -> Vec<DragRow> {
                     continue;
                 }
                 last_index = Some(glyph.index);
-                let rtl = bidi
-                    .levels
-                    .get(glyph.index)
-                    .is_some_and(|level| level.is_rtl());
+                let rtl = levels.get(glyph.index).is_some_and(|level| level.is_rtl());
                 // A space hanging at a soft wrap stands for the row's end
                 // caret on both halves.
                 let logical = if glyph.index >= end {
@@ -348,6 +362,15 @@ impl DragRow {
         }
         chosen.0.min(chosen.1)..chosen.0.max(chosen.1)
     }
+}
+
+/// Whether `c` opens an isolate or an embedding (LRI, RLI, FSI, LRE, RLE,
+/// LRO, RLO).
+fn opens_isolate(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2066}'..='\u{2068}' | '\u{202a}' | '\u{202b}' | '\u{202d}' | '\u{202e}'
+    )
 }
 
 /// Whether `c` closes an isolate or an embedding (PDI, PDF).

@@ -285,35 +285,52 @@ pub(crate) struct CaretStops {
     /// Sorted by visual x position.
     pub(crate) by_x: Vec<IndexPosition>,
     /// The row's glyph clusters left to right: the x span each covers and
-    /// the byte its characters start at.
-    pub(crate) cells: Vec<(Range<Pixels>, usize)>,
+    /// the bytes it draws (from its first byte, up to the next cluster's
+    /// less the marks that draw nothing before it).
+    pub(crate) cells: Vec<(Range<Pixels>, Range<usize>)>,
 }
 
-/// Whether the character at byte `index` of `text` draws anything: not a
-/// bidi mark, an isolate's or embedding's mark, a zero width joiner or
-/// space. A glyph DirectWrite gives one takes no room.
+/// Whether the character at byte `index` of `text` draws anything
+/// (`draws_char`).
 pub(crate) fn draws(text: &str, index: usize) -> bool {
-    !text
-        .get(index..)
+    text.get(index..)
         .and_then(|rest| rest.chars().next())
-        .is_some_and(|c| {
-            matches!(
-                c,
-                '\u{200b}'..='\u{200f}'
-                    | '\u{202a}'..='\u{202e}'
-                    | '\u{2060}'..='\u{2069}'
-                    | '\u{feff}'
-            )
-        })
+        .is_none_or(draws_char)
 }
 
-/// The glyph clusters of `glyphs`, a row of `text` ending at `end`, left to
-/// right: the x span each covers (to the next one's left edge) and the byte
-/// index its glyphs draw from. A cluster drawn with several glyphs is one
-/// span. A glyph that draws nothing (a zero width non-joiner) shares its x
-/// with the glyph beside it and goes first, so the glyph that shows takes
-/// the span.
-fn cells(text: &str, glyphs: &[&ShapedGlyph], end: Pixels) -> Vec<(Range<Pixels>, usize)> {
+/// Whether `c` draws anything: not a bidi mark (an isolate's, an
+/// embedding's, the Arabic letter mark), a zero width joiner or space, a
+/// soft hyphen or another character Unicode ignores by default. A glyph
+/// DirectWrite gives one takes no room.
+pub(crate) fn draws_char(c: char) -> bool {
+    !matches!(
+        c,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}'
+    )
+}
+
+/// The glyph clusters of `glyphs`, a row of `text` ending at x `end` and
+/// byte `last`, left to right: the x span each covers (to the next one's
+/// left edge) and the bytes it draws, from the byte its glyphs draw from to
+/// the next cluster's, less the characters that draw nothing just before
+/// that (an isolate's mark without a glyph is in no cluster: selecting it
+/// alone paints nothing, and selecting from it on does not paint the
+/// cluster before it). A cluster drawn with several glyphs is one span. A
+/// glyph that draws nothing (a zero width non-joiner) shares its x with the
+/// glyph beside it and goes first, so the glyph that shows takes the span.
+fn cells(
+    text: &str,
+    glyphs: &[&ShapedGlyph],
+    end: Pixels,
+    last: usize,
+) -> Vec<(Range<Pixels>, Range<usize>)> {
     let mut sorted = glyphs.to_vec();
     sorted.sort_by(|a, b| {
         by_x(&a.position.x, &b.position.x)
@@ -327,7 +344,27 @@ fn cells(text: &str, glyphs: &[&ShapedGlyph], end: Pixels) -> Vec<(Range<Pixels>
             _ => cells.push((glyph.position.x..right, glyph.index)),
         }
     }
+    let mut starts = cells.iter().map(|(_, index)| *index).collect::<Vec<_>>();
+    starts.sort_unstable();
+    starts.dedup();
     cells
+        .into_iter()
+        .map(|(x, index)| {
+            let next = starts
+                .get(starts.partition_point(|start| *start <= index))
+                .copied()
+                .unwrap_or(last)
+                .max(index);
+            let first = text
+                .get(index..)
+                .and_then(|rest| rest.chars().next())
+                .map_or(0, char::len_utf8);
+            let drawn = text.get(index..next).map_or(next, |bytes| {
+                index + bytes.trim_end_matches(|c| !draws_char(c)).len()
+            });
+            (x, index..drawn.max(index + first))
+        })
+        .collect()
 }
 
 /// A row of a line: its glyphs in storage order (from `glyphs.start` to
@@ -441,7 +478,10 @@ fn row_stops(
 }
 
 impl CaretStops {
-    fn from_unsorted(mut by_index: Vec<IndexPosition>, cells: Vec<(Range<Pixels>, usize)>) -> Self {
+    fn from_unsorted(
+        mut by_index: Vec<IndexPosition>,
+        cells: Vec<(Range<Pixels>, Range<usize>)>,
+    ) -> Self {
         by_index.sort_by(|a, b| a.index.cmp(&b.index).then_with(|| by_x(&a.x, &b.x)));
         by_index.dedup_by(|a, b| a.index == b.index && a.x == b.x);
         let mut by_x_positions = by_index.clone();
@@ -484,7 +524,7 @@ impl CaretStops {
         );
         Some(Self::from_unsorted(
             stops,
-            cells(text, &glyphs, layout.width),
+            cells(text, &glyphs, layout.width, text.len()),
         ))
     }
 
@@ -512,7 +552,15 @@ impl CaretStops {
                     row.x.clone(),
                     &mut stops,
                 );
-                Self::from_unsorted(stops, cells(text, &glyphs[row.glyphs.clone()], row.x.end))
+                Self::from_unsorted(
+                    stops,
+                    cells(
+                        text,
+                        &glyphs[row.glyphs.clone()],
+                        row.x.end,
+                        row.logical.end,
+                    ),
+                )
             })
             .collect()
     }
@@ -533,17 +581,17 @@ impl CaretStops {
         // neighbour where runs meet: in a two-digit number inside Persian
         // text both digits' outer edges hold the same two boundaries, and
         // the "5" of "25" was taken for the "2".
-        let Some((first, first_index)) = self.cells.first() else {
+        let Some((first, first_bytes)) = self.cells.first() else {
             return positions.first().map(|position| position.index);
         };
         if x < first.start {
-            return Some(*first_index);
+            return Some(first_bytes.start);
         }
         let at = self
             .cells
             .partition_point(|(cell, _)| cell.start <= x)
             .saturating_sub(1);
-        Some(self.cells[at].1)
+        Some(self.cells[at].1.start)
     }
 
     /// The character boundary closest to `x`, as
@@ -612,28 +660,6 @@ impl CaretStops {
         }
     }
 
-    /// The row's clusters left to right, each with the characters it draws:
-    /// from its byte to the next cluster's, the last to the row's last
-    /// boundary.
-    fn cell_spans(&self) -> impl Iterator<Item = (Range<Pixels>, Range<usize>)> + '_ {
-        let mut starts = self
-            .cells
-            .iter()
-            .map(|(_, index)| *index)
-            .collect::<Vec<_>>();
-        starts.sort_unstable();
-        starts.dedup();
-        let last = self.by_index.last().map_or(0, |stop| stop.index);
-        self.cells.iter().map(move |(x, index)| {
-            let end = starts
-                .get(starts.partition_point(|start| start <= index))
-                .copied()
-                .unwrap_or(last)
-                .max(*index);
-            (x.clone(), *index..end)
-        })
-    }
-
     /// The visual x ranges a logical byte range covers, left to right.
     pub(crate) fn x_ranges_for_range(&self, range: Range<usize>) -> SmallVec<[Range<Pixels>; 2]> {
         let mut ranges = SmallVec::new();
@@ -645,8 +671,8 @@ impl CaretStops {
         // own, so selecting the word leaves it out. Pairing the boundaries
         // at each x instead (as `index_for_x` did) left a two-digit number's
         // second digit out of a selection and painted its first twice.
-        for (x, logical) in self.cell_spans() {
-            if logical.start < range.end && range.start < logical.end {
+        for (x, bytes) in &self.cells {
+            if bytes.start < range.end && range.start < bytes.end {
                 push_x_range(&mut ranges, x.start, x.end);
             }
         }

@@ -696,3 +696,47 @@ fn drags_on_the_apps_layouts_select_what_the_browser_selects() {
         ],
     );
 }
+
+#[test]
+fn a_mark_opening_an_isolate_on_the_next_row_is_not_the_row_end() {
+    // "ab ", then "cd" isolated on the next row; the marks have no glyph.
+    let text = "ab \u{2068}cd\u{2069}";
+    let line = line_of(
+        text,
+        50.,
+        &[(0, 0.), (1, 10.), (2, 20.), (6, 30.), (7, 40.)],
+        &[3],
+    );
+    let rows = drag_rows(&line);
+    assert_eq!(&text[rows[0].range_between(px(2.), px(35.))], "ab");
+    // Into the next row the space and the mark are taken along.
+    assert_eq!(rows[0].edge_caret(px(2.), true), 0);
+    assert_eq!(rows[1].edge_caret(px(32.), false), 6);
+}
+
+#[test]
+fn a_tab_between_latin_words_in_a_persian_row_reads_right_to_left() {
+    // «سلام a<tab>b»: the tab takes the paragraph's level (UAX #9 L1), so
+    // left to right: b, the tab, a, a space, «سلام».
+    let text = "\u{633}\u{644}\u{627}\u{645} a\tb";
+    let line = line_of(
+        text,
+        90.,
+        &[
+            (11, 0.),
+            (10, 10.),
+            (9, 30.),
+            (8, 40.),
+            (6, 50.),
+            (4, 60.),
+            (2, 70.),
+            (0, 80.),
+        ],
+        &[],
+    );
+    let row = drag_rows(&line).remove(0);
+    // Its right half, beside "a", is before it; its left half, beside "b",
+    // after it.
+    assert_eq!(row.hit(px(28.)).0, 10);
+    assert_eq!(row.hit(px(12.)).0, 11);
+}

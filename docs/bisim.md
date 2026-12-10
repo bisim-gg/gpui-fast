@@ -103,7 +103,9 @@ prints Persian test strings, which the console's code page cannot.
   and the x a character covers, are its glyph cluster's: from its glyph's x
   to the next glyph's on its right (`bisim::bidi::cells`), a glyph that
   draws nothing (a zero width non-joiner) giving way to the glyph beside it
-  at the same x. #57239 took the character between two boundaries' x
+  at the same x; a mark that draws nothing and has no glyph (an isolate's)
+  is in no cluster's range, so painting a range from it does not paint the
+  letter before it. #57239 took the character between two boundaries' x
   positions instead (and this branch after it the pair of boundaries one
   character apart), which goes wrong where runs meet: both digits of «25»
   in a Persian sentence have the number's start and end on their outer
@@ -170,7 +172,10 @@ prints Persian test strings, which the console's code page cannot.
   spaces hanging at its end (they are selected only with the row after
   them), and a mark closing an isolate (PDI) goes with the cluster after it,
   so a drag to the edge of an isolated name stops before the mark, both as
-  the browser does. Upstream's `index_for_position` gives a character, not
+  the browser does. A cluster's direction is its level once its row is a
+  line of its own (UAX #9 L1, as the row is reordered): a tab between two
+  Latin words in a Persian row reads right to left. Upstream's
+  `index_for_position` gives a character, not
   a caret, and GPUI Kit's own selection projects it left to right; the
   rules were checked against the browser's own drags on the same texts,
   fonts and widths, each end on the same fraction of the same glyph: 59 of
@@ -2331,6 +2336,12 @@ builds a `KeystrokeEvent` itself fills them.
   glyph's background painted, which `paint_line_background` paints per
   glyph. Seen in the browser's six drags ending there; every other drag it
   ran selected alike.
+- Hit testing: at an x exactly on a caret stop, `ShapedLine::index_for_x`
+  still answers from the boundaries there (#57239's rule, which its tests
+  keep), which where runs meet can be the character on the other side of
+  the stop or beyond it, not the cluster that begins at that x. Any other x
+  answers from the cluster covering it. Read from the code (an independent
+  review), not seen: a pointer lands on a glyph's exact edge only by chance.
 - Keystroke details: only Windows names a physical key, and only the
   number pad's keys and the three lock keys. Asked for, a lock key's
   key-down has no key-up; Ctrl and Pause is Windows' Break (`VK_CANCEL`),

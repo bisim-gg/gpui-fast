@@ -209,6 +209,41 @@ fn test_a_glyph_drawing_nothing_does_not_take_the_letter_beside_it() {
     );
 }
 
+/// The marks around an isolated name have no glyph: they are in no
+/// cluster's range, so a range from the closing mark on does not paint the
+/// name's last letter, and the opening mark alone paints nothing.
+#[test]
+fn test_an_isolate_mark_without_a_glyph_paints_no_cluster_beside_it() {
+    // «سل» then "Hi" isolated, then «را», right to left: ا ر, a space, H i,
+    // a space, ل س, 10px each.
+    let text = "\u{633}\u{644} \u{2068}Hi\u{2069} \u{631}\u{627}";
+    let (fsi, h) = (text.find('\u{2068}').unwrap(), text.find('H').unwrap());
+    let pdi = text.find('\u{2069}').unwrap();
+    let line = shaped_line(
+        text,
+        80.,
+        vec![
+            glyph_at(0., text.find('\u{627}').unwrap()),
+            glyph_at(10., text.find('\u{631}').unwrap()),
+            glyph_at(20., pdi + 3),
+            glyph_at(30., h),
+            glyph_at(40., h + 1),
+            glyph_at(50., fsi - 1),
+            glyph_at(60., 2),
+            glyph_at(70., 0),
+        ],
+    );
+    assert_eq!(
+        line.x_ranges_for_range(pdi..text.len()).as_slice(),
+        [px(0.)..px(30.)]
+    );
+    assert!(line.x_ranges_for_range(fsi..h).is_empty());
+    assert_eq!(
+        line.x_ranges_for_range(fsi..pdi).as_slice(),
+        [px(30.)..px(50.)]
+    );
+}
+
 /// A two-digit number inside right-to-left text: its digits' outer edges
 /// each hold two boundaries (the number's start and end), and the digit
 /// under a point is the one whose glyph covers it, not the pair of
