@@ -808,6 +808,8 @@ fn paint_line_background(
         // bisim: a run's chip, under the run backgrounds (`bisim::chips`).
         let at = (origin, line_height, &align, align_width);
         crate::bisim::chips::paint(at, layout, wrap_boundaries, window, cx);
+        let gaps = crate::bisim::chips::cuts(at, layout, wrap_boundaries, cx);
+        let mut bisim_band = |quad| crate::bisim::chips::paint_band(&gaps, window, quad);
         let decoration_lookup =
             crate::bisim::decorations::DecorationRunLookup::new(decoration_runs);
         let mut wraps = wrap_boundaries.iter().peekable();
@@ -840,7 +842,7 @@ fn paint_line_background(
                         if glyph_origin.x == background_origin.x {
                             background_origin.x -= max_glyph_size.width.half()
                         }
-                        window.paint_quad(fill(
+                        bisim_band(fill(
                             Bounds {
                                 origin: background_origin,
                                 size: size(glyph_origin.x - background_origin.x, line_height),
@@ -882,7 +884,7 @@ fn paint_line_background(
                     if background_origin.x == glyph_origin.x {
                         background_origin.x -= max_glyph_size.width.half();
                     };
-                    window.paint_quad(fill(
+                    bisim_band(fill(
                         Bounds {
                             origin: background_origin,
                             size: size(width, line_height),
@@ -903,7 +905,7 @@ fn paint_line_background(
             if last_line_end_x == background_origin.x {
                 background_origin.x -= max_glyph_size.width.half()
             };
-            window.paint_quad(fill(
+            bisim_band(fill(
                 Bounds {
                     origin: background_origin,
                     size: size(last_line_end_x - background_origin.x, line_height),
