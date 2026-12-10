@@ -99,7 +99,7 @@ pub(crate) fn scroll_max(
     let padding = style
         .padding
         .to_pixels(bounds.size.into(), window.rem_size())
-        .map(|edge| window.pixel_snap(*edge));
+        .map(|edge| crate::bisim::snap::scroll_padding(*edge, window));
     let padding_size = size(padding.left + padding.right, padding.top + padding.bottom);
     let padded_content_size = interactivity.content_size + padding_size;
     Point::from(padded_content_size - bounds.size)

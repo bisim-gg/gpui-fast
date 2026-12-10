@@ -41,10 +41,17 @@
 //!   (the line height at its scale) and `padding_y` beyond for an inline
 //!   block, the chip font being the run's face at its scale, or the face
 //!   `content_font` names. The line keeps its height.
+//! - **Under a selection** ([`cuts`], [`paint_band`]): a run background
+//!   over a chip (a selection, a search mark) covers its text and leaves its
+//!   side paddings to the chip, as Chrome paints a selection inside an
+//!   inline box with padding; over an inline block's text it is as tall as
+//!   the block's own line box, as Chrome paints one inside an inline block.
+//!   A chip with `backgrounds_cover_padding` (one inside a closed spoiler)
+//!   is covered whole.
 
 use crate::bisim::run_size::{Variant, face_variant, has_chip, variant_id_of};
 use crate::{
-    App, Bounds, Corners, Font, FontId, FontRun, GlyphId, Hsla, LineLayout, Pixels,
+    App, Bounds, Corners, Font, FontId, FontRun, GlyphId, Hsla, LineLayout, PaintQuad, Pixels,
     PlatformTextSystem, Point, ShapedGlyph, ShapedRun, TextAlign, Window, WrapBoundary, fill,
     point, size,
 };
@@ -80,10 +87,16 @@ pub struct TextChip {
     /// web's: Bisim's draws Latin in Inter where its web app's Persian
     /// interface draws it in Vazirmatn, whose content area is taller.
     pub content_font: Option<FontId>,
+    /// Run backgrounds over the chip (a closed spoiler around it) cover its
+    /// side padding too, as an element around an inline box paints its own
+    /// background under the box's padding. Without it they cover its text
+    /// only and leave the padding to the chip, as a browser paints a
+    /// selection or a mark inside an inline box.
+    pub backgrounds_cover_padding: bool,
 }
 
 impl TextChip {
-    fn key(&self) -> [u32; 10] {
+    fn key(&self) -> [u32; 11] {
         [
             self.background.h.to_bits(),
             self.background.s.to_bits(),
@@ -95,6 +108,7 @@ impl TextChip {
             self.inline_block as u32,
             self.nowrap as u32,
             self.content_font.map_or(0, |font| font.0 as u32 + 1),
+            self.backgrounds_cover_padding as u32,
         ]
     }
 
@@ -134,7 +148,7 @@ impl Font {
 struct Registry {
     /// The looks [`Font::chip`] was given, by number less one.
     looks: Vec<TextChip>,
-    looks_by_key: FxHashMap<[u32; 10], u32>,
+    looks_by_key: FxHashMap<[u32; 11], u32>,
     /// Each chip's look, and the face and scale of the font that asked for
     /// it (its content area), by number less one.
     chips: Vec<(u32, FontId, f32)>,
@@ -497,6 +511,9 @@ fn chip_bounds(
 pub(crate) struct Piece {
     pub(crate) chip: u32,
     pub(crate) x: Range<Pixels>,
+    /// The top of its row, where `paint_line_background` paints the row's
+    /// run backgrounds from.
+    pub(crate) top: Pixels,
     pub(crate) baseline: Pixels,
     /// Its left end is the chip's (a padding stands there), or the chip has
     /// no padding: rounded.
@@ -519,6 +536,7 @@ pub(crate) fn pieces(
     struct Open {
         chip: u32,
         start: Pixels,
+        top: Pixels,
         baseline: Pixels,
         left_end: bool,
         padded: bool,
@@ -528,6 +546,7 @@ pub(crate) fn pieces(
         pieces.push(Piece {
             chip: open.chip,
             x: open.start..end,
+            top: open.top,
             baseline: open.baseline,
             left_end: open.left_end || !open.padded,
             right_end: open.closing || !open.padded,
@@ -591,6 +610,7 @@ pub(crate) fn pieces(
                     open = Some(Open {
                         chip: chip_number,
                         start: glyph_origin.x,
+                        top: glyph_origin.y,
                         baseline: glyph_origin.y + baseline_offset,
                         left_end: variant.pad == LEFT_PADDING,
                         padded,
@@ -611,6 +631,169 @@ pub(crate) fn pieces(
         close(open, end, &mut pieces);
     }
     pieces
+}
+
+/// A stretch of a row where a run background (a selection, a search mark)
+/// is not painted as elsewhere, as Chrome paints a selection over an inline
+/// box: a chip's side padding, left out (`keep` is `None`), or the text of an
+/// inline block chip, painted only within its own line box (`keep`).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Cut {
+    /// The top of the row, where `paint_line_background` paints its run
+    /// backgrounds from.
+    pub(crate) top: Pixels,
+    pub(crate) x: Range<Pixels>,
+    pub(crate) keep: Option<Range<Pixels>>,
+}
+
+/// The cuts of `layout`'s chips, where `paint_line_background` paints the
+/// line (see [`paint`]). Empty for a line without chips, so its backgrounds
+/// are painted as upstream paints them.
+pub(crate) fn cuts(
+    at: (Point<Pixels>, Pixels, &TextAlign, Option<Pixels>),
+    layout: &LineLayout,
+    wraps: &[WrapBoundary],
+    cx: &App,
+) -> SmallVec<[Cut; 4]> {
+    if !in_layout(layout) {
+        return SmallVec::new();
+    }
+    let text_system = cx.text_system();
+    cuts_with(at, layout, wraps, |content| {
+        (
+            text_system.ascent(content, layout.font_size),
+            text_system.descent(content, layout.font_size).abs(),
+        )
+    })
+}
+
+/// [`cuts`] with `metrics` giving a chip font's ascent and descent at the
+/// line's size.
+pub(crate) fn cuts_with(
+    (origin, line_height, align, align_width): (Point<Pixels>, Pixels, &TextAlign, Option<Pixels>),
+    layout: &LineLayout,
+    wraps: &[WrapBoundary],
+    metrics: impl Fn(FontId) -> (Pixels, Pixels),
+) -> SmallVec<[Cut; 4]> {
+    let mut cuts = SmallVec::new();
+    if !in_layout(layout) {
+        return cuts;
+    }
+    for piece in pieces(origin, layout, line_height, align, align_width, wraps) {
+        let Some((look, face, scale)) = chip(piece.chip) else {
+            continue;
+        };
+        if look.backgrounds_cover_padding {
+            continue;
+        }
+        let padding = look.padding_x.max(Pixels::ZERO);
+        let text_start = if piece.left_end {
+            (piece.x.start + padding).min(piece.x.end)
+        } else {
+            piece.x.start
+        };
+        let text_end = if piece.right_end {
+            (piece.x.end - padding).max(text_start)
+        } else {
+            piece.x.end
+        };
+        if text_start > piece.x.start {
+            cuts.push(Cut {
+                top: piece.top,
+                x: piece.x.start..text_start,
+                keep: None,
+            });
+        }
+        if look.inline_block && text_end > text_start {
+            let face = look.content_font.map_or(face, |font| face_variant(font).0);
+            let content = variant_id_of(
+                face,
+                Variant {
+                    scale,
+                    ..Variant::PLAIN
+                },
+            );
+            let (ascent, descent) = metrics(content);
+            let line_box = chip_bounds(
+                &TextChip {
+                    padding_y: Pixels::ZERO,
+                    ..look
+                },
+                text_start..text_end,
+                piece.baseline,
+                ascent,
+                descent,
+                line_height * scale,
+            );
+            cuts.push(Cut {
+                top: piece.top,
+                x: text_start..text_end,
+                keep: Some(line_box.top()..line_box.bottom()),
+            });
+        }
+        if piece.x.end > text_end {
+            cuts.push(Cut {
+                top: piece.top,
+                x: text_end..piece.x.end,
+                keep: None,
+            });
+        }
+    }
+    cuts
+}
+
+/// Paints `quad`, a run's background on a row of a line, as `cuts` say on
+/// its row (see [`cuts`]).
+pub(crate) fn paint_band(cuts: &[Cut], window: &mut Window, quad: PaintQuad) {
+    if cuts.is_empty() {
+        window.paint_quad(quad);
+        return;
+    }
+    let bounds = quad.bounds;
+    let parts = band_parts(bounds.left()..bounds.right(), bounds.top(), cuts);
+    for (x, y) in parts {
+        let y = y.unwrap_or(bounds.top()..bounds.bottom());
+        let mut piece = quad.clone();
+        piece.bounds = Bounds {
+            origin: point(x.start, y.start),
+            size: size(x.end - x.start, y.end - y.start),
+        };
+        window.paint_quad(piece);
+    }
+}
+
+/// The parts of the band `band` on the row whose top is `top` as `cuts`
+/// leave it, left to right: each a stretch of the row and, where an inline
+/// block chip's text stands, the height it is painted over.
+pub(crate) fn band_parts(
+    band: Range<Pixels>,
+    top: Pixels,
+    cuts: &[Cut],
+) -> SmallVec<[(Range<Pixels>, Option<Range<Pixels>>); 4]> {
+    let mut row = cuts
+        .iter()
+        .filter(|cut| (cut.top.0 - top.0).abs() < 0.01 && cut.x.start < cut.x.end)
+        .collect::<SmallVec<[&Cut; 4]>>();
+    row.sort_by(|a, b| a.x.start.0.total_cmp(&b.x.start.0));
+    let mut parts = SmallVec::new();
+    let mut start = band.start;
+    for cut in row {
+        if cut.x.end <= start || cut.x.start >= band.end {
+            continue;
+        }
+        if cut.x.start > start {
+            parts.push((start..cut.x.start, None));
+        }
+        let end = cut.x.end.min(band.end);
+        if let Some(keep) = &cut.keep {
+            parts.push((start.max(cut.x.start)..end, Some(keep.clone())));
+        }
+        start = start.max(end);
+    }
+    if start < band.end {
+        parts.push((start..band.end, None));
+    }
+    parts
 }
 
 /// Where a row starting at the glyph at `first_x` of the line begins, as

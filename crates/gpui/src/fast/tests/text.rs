@@ -535,9 +535,11 @@ fn text_laid_out_from_the_cache_paints_the_lines_of_its_box() {
             })
             .unwrap();
         assert!(lines > 1, "the text should wrap in its column: {lines}");
+        // bisim: a line height keeps its fractions (`bisim::snap`) where the
+        // box's edges are snapped: as many lines as the box is tall.
+        let bisim_lines = (bounds.size.height / line_height).round() as usize;
         assert_eq!(
-            bounds.size.height,
-            line_height * lines as f32,
+            bisim_lines, lines,
             "frame {frame}: {lines} lines painted in {bounds:?}"
         );
     }

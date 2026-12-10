@@ -3615,7 +3615,7 @@ impl Window {
     /// Rounds a logical value to the nearest device pixel.
     #[inline]
     pub fn pixel_snap(&self, value: Pixels) -> Pixels {
-        px(round_to_device_pixel(value.0, self.scale_factor()) / self.scale_factor())
+        px(crate::bisim::snap::device(value.0, self.scale_factor()) / self.scale_factor())
     }
 
     /// f64 variant of [`Self::pixel_snap`].
@@ -3732,10 +3732,10 @@ impl Window {
     #[inline]
     pub(crate) fn snap_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
         let scale_factor = self.scale_factor();
-        let left = round_to_device_pixel(bounds.left().0, scale_factor);
-        let top = round_to_device_pixel(bounds.top().0, scale_factor);
-        let right = round_to_device_pixel(bounds.right().0, scale_factor).max(left);
-        let bottom = round_to_device_pixel(bounds.bottom().0, scale_factor).max(top);
+        let left = crate::bisim::snap::device(bounds.left().0, scale_factor);
+        let top = crate::bisim::snap::device(bounds.top().0, scale_factor);
+        let right = crate::bisim::snap::device(bounds.right().0, scale_factor).max(left);
+        let bottom = crate::bisim::snap::device(bounds.bottom().0, scale_factor).max(top);
         Bounds::from_corners(
             point(ScaledPixels(left), ScaledPixels(top)),
             point(ScaledPixels(right), ScaledPixels(bottom)),

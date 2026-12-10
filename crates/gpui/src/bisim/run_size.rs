@@ -349,10 +349,11 @@ pub(crate) fn line_height(
     if largest <= 1.0 {
         return line_height;
     }
-    window.pixel_snap(
+    crate::bisim::snap::unsnapped(
         style
             .line_height
             .to_pixels((font_size * largest).into(), window.rem_size()),
+        window,
     )
 }
 

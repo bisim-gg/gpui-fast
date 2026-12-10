@@ -5,7 +5,6 @@ use crate::{
     Pixels, Size, Style, Window,
     fast::stats::LayoutStats,
     taffy::{MeasureFn, NodeContext, TaffyLayoutEngine, ToTaffy as _},
-    util::round_to_device_pixel,
 };
 use collections::{FxHashMap, FxHashSet, FxHasher};
 use smallvec::SmallVec;
@@ -1307,11 +1306,13 @@ pub(crate) fn stretch_retained_auto_size_to_fill(
     let mut style = requested.clone();
     if stretch_width {
         style.size.width =
-            taffy::style::Dimension::length(round_to_device_pixel(size.width.0, scale_factor));
+            taffy::style::Dimension::length(crate::bisim::snap::length(size.width.0, scale_factor));
     }
     if stretch_height {
-        style.size.height =
-            taffy::style::Dimension::length(round_to_device_pixel(size.height.0, scale_factor));
+        style.size.height = taffy::style::Dimension::length(crate::bisim::snap::length(
+            size.height.0,
+            scale_factor,
+        ));
     }
     if engine.taffy.style(id.into()).expect(EXPECT_MESSAGE) != &style {
         retention.stats.style_writes += 1;

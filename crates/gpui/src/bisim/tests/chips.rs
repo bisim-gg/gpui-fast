@@ -3,7 +3,8 @@
 
 use crate::bisim::bidi::{CaretStops, wrap_logically};
 use crate::bisim::chips::{
-    LEFT, Piece, RIGHT, TextChip, chip_and_padding, chipped, keep_breaks, lay_out, pieces,
+    Cut, LEFT, Piece, RIGHT, TextChip, band_parts, chip_and_padding, chipped, cuts_with,
+    keep_breaks, lay_out, pieces,
 };
 use crate::{
     App, AppContext as _, Context, FontId, FontRun, GlyphId, IntoElement, LineLayout,
@@ -25,6 +26,7 @@ fn code() -> TextChip {
         inline_block: false,
         nowrap: false,
         content_font: None,
+        backgrounds_cover_padding: false,
     }
 }
 
@@ -38,6 +40,7 @@ fn mention() -> TextChip {
         inline_block: false,
         nowrap: true,
         content_font: None,
+        backgrounds_cover_padding: false,
     }
 }
 
@@ -768,4 +771,111 @@ fn a_right_to_left_row_breaks_before_the_isolate_a_mention_opens() {
         vec![vec![0, 2, 4, 5, 7, 9], vec![13, 13, 14, 15, 19, 20, 22]],
         "{rows:?}"
     );
+}
+
+/// The cuts of `line` painted at the origin with rows 20px tall, its chip
+/// fonts 12px above the baseline and 4px below.
+fn cuts(line: &LineLayout, wraps: &[WrapBoundary]) -> Vec<Cut> {
+    let at = (point(px(0.), px(0.)), px(20.), &TextAlign::Left, None);
+    cuts_with(at, line, wraps, |_| (px(12.), px(4.))).into_vec()
+}
+
+/// A band over `band` on the row at `row_top` as the cuts leave it: each
+/// part's x range, and its height where an inline block's text stands.
+fn band(
+    line: &LineLayout,
+    wraps: &[WrapBoundary],
+    band: (f32, f32),
+    row_top: f32,
+) -> Vec<(f32, f32, Option<(f32, f32)>)> {
+    band_parts(px(band.0)..px(band.1), px(row_top), &cuts(line, wraps))
+        .into_iter()
+        .map(|(x, y)| (x.start.0, x.end.0, y.map(|y| (y.start.0, y.end.0))))
+        .collect()
+}
+
+#[test]
+fn a_selection_over_a_chip_leaves_its_side_paddings_unpainted() {
+    let (line, _) = left_to_right(code());
+    // "a " 0..20, the left padding 20..24, "code" 24..64, the gap 64..68,
+    // " b" 68..88: a selection of all of it, as Chrome paints one over an
+    // inline box with padding.
+    assert_eq!(
+        band(&line, &[], (0., 88.), 0.),
+        vec![(0., 20., None), (24., 64., None), (68., 88., None)]
+    );
+    // One starting inside the chip and running past it keeps its text and
+    // skips the gap on its right.
+    assert_eq!(
+        band(&line, &[], (34., 78.), 0.),
+        vec![(34., 64., None), (68., 78., None)]
+    );
+    // One inside the chip's text alone is unchanged.
+    assert_eq!(band(&line, &[], (34., 54.), 0.), vec![(34., 54., None)]);
+}
+
+#[test]
+fn a_selection_over_a_right_to_left_chip_leaves_its_paddings_unpainted() {
+    let (line, _) = right_to_left(code());
+    let xs = glyphs(&line);
+    let left = xs.iter().find(|glyph| glyph.2 == LEFT).unwrap().1;
+    let right = xs.iter().find(|glyph| glyph.2 == RIGHT).unwrap().1;
+    // The padding on the left is the blank glyph's 4px; the one on the
+    // right the gap after the rightmost glyph (10px wide).
+    assert_eq!(
+        band(&line, &[], (0., line.width.0), 0.),
+        vec![
+            (0., left, None),
+            (left + 4., right + 10., None),
+            (right + 14., line.width.0, None)
+        ]
+    );
+}
+
+#[test]
+fn a_selection_over_a_chip_cut_by_a_row_break_skips_each_rows_padding_only() {
+    let (line, _) = left_to_right(code());
+    // Rows "a co" (top 0) and "de b" (top 20): the padding on the left is on
+    // the first row, the gap on the right on the second; the cut ends are
+    // painted.
+    let wraps = [boundary_at(&line, 4)];
+    assert_eq!(
+        band(&line, &wraps, (0., 44.), 0.),
+        vec![(0., 20., None), (24., 44., None)]
+    );
+    assert_eq!(
+        band(&line, &wraps, (0., 44.), 20.),
+        vec![(0., 20., None), (24., 44., None)]
+    );
+}
+
+#[test]
+fn a_selection_over_an_inline_block_stays_in_its_line_box() {
+    // A time: its text's selection is as tall as the block's own line box
+    // (here the row's: 20 tall from the row's top), not its padding.
+    let (line, _) = left_to_right(TextChip {
+        padding_y: px(1.),
+        ..time()
+    });
+    assert_eq!(
+        band(&line, &[], (0., 88.), 0.),
+        vec![
+            (0., 20., None),
+            (24., 64., Some((0., 20.))),
+            (68., 88., None)
+        ]
+    );
+}
+
+#[test]
+fn a_chip_covered_by_its_backgrounds_leaves_no_padding_out() {
+    // A chip inside a closed spoiler: the spoiler's band covers it whole.
+    let (line, _) = left_to_right(TextChip {
+        backgrounds_cover_padding: true,
+        ..code()
+    });
+    assert_eq!(band(&line, &[], (0., 88.), 0.), vec![(0., 88., None)]);
+    // A line without chips leaves nothing out.
+    let plain = layout("ab", &[(0, 0.), (1, 10.)]);
+    assert!(cuts(&plain, &[]).is_empty());
 }

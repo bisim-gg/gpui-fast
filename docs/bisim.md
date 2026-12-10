@@ -1,4 +1,4 @@
-# Bisim's changes: right-to-left text, layout and fonts, run sizes, letter spacing, chips, glass, the smooth wheel, the performance monitor, keystroke details, and the pointer leaving a window
+# Bisim's changes: right-to-left text, layout and fonts, run sizes, letter spacing, chips, glass, the smooth wheel, the performance monitor, keystroke details, the pointer leaving a window, and pixel snapping as a browser snaps
 
 Bisim (بی‌سیم) is a chat app whose first language is Persian. Its fork of
 gpui-fast adds what GPUI lacks for that: bidirectional text (Unicode UAX #9)
@@ -20,7 +20,10 @@ tells of the key press behind it, for an app that records shortcuts as a
 browser does; see [Keystroke details](#keystroke-details); and the pointer
 leaving a window on Windows, which ends hover and tooltips there as it does
 on the other platforms; see
-[The pointer leaving a window](#the-pointer-leaving-a-window). It follows
+[The pointer leaving a window](#the-pointer-leaving-a-window); and pixel
+snapping as a browser snaps, fractions kept through layout and a half
+pixel rounded up where it is drawn, as Chrome rounds it; see
+[Pixel snapping](#pixel-snapping). It follows
 gpui-fast's own rule for `fast/` (`docs/upstream-sync.md`): Bisim's code
 lives in `crates/<crate>/src/bisim/`, one file per topic, and files we
 share with upstream only call into it, naming it by its full path
@@ -333,9 +336,12 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
   `Style::glass` and `StyleRefinement::glass`, and the `gpui::GlassStyled`
   trait, implemented for every `Styled`: `backdrop_blur`,
   `backdrop_saturation`, `backdrop_brightness`, `glass_refraction`,
-  `glass_refraction_width`, `glass_rim` and `glass`. Hidden from the docs,
-  for renderer crates: `GLASS_TEXTURE_BASE`, `GlassPass`, `GlassComposite`,
-  `glass_pass`, `glass_sprites` and `is_glass_texture`.
+  `glass_refraction_width`, `glass_rim` and `glass`; and (2026-12-10)
+  `Glass::backdrop_area` with `GlassStyled::glass_backdrop_area`, an element
+  that bounds what a glass inside it reads ([Glass](#glass)). Hidden from
+  the docs, for renderer crates: `GLASS_TEXTURE_BASE`, `GlassPass`,
+  `GlassComposite`, `glass_pass`, `glass_sprites`, `glass_sprites_in` (in a
+  window with a backdrop area, 2026-12-10) and `is_glass_texture`.
 
 - `gpui::LayoutDirection { Ltr, Rtl }`, `gpui::TextDirection { Auto, Ltr, Rtl }`.
 - `Window::set_layout_direction`, `Window::layout_direction`.
@@ -371,7 +377,8 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
   ([Letter spacing](#letter-spacing)).
 - `gpui::TextChip` and `Font::chip(chip)` (2026-12-10): the font's text
   drawn on a box with rounded corners and padding, the padding at its sides
-  laid out ([Chips](#chips)).
+  laid out ([Chips](#chips)); `TextChip::backgrounds_cover_padding`, for a
+  chip inside a closed spoiler (2026-12-10).
 - `ShapedLine::x_ranges_for_range`, `ShapedLine::paragraph_direction`,
   `WrappedLine::x_ranges_for_range`, `WrappedLine::paragraph_direction` (the
   base a line was shaped with, forced or its own), and the bidi-aware shadows
@@ -478,11 +485,16 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/elements/div.rs`, the pointer leaving | `register_tooltip_mouse_handlers` registers `bisim::tooltip::end_on_exit` (one line) | a tooltip, shown or waiting to show, ends as the pointer leaves the window |
 | `crates/gpui/src/gpui.rs`, the pointer leaving | `pub use bisim::pointer as bisim_pointer;` | public API |
 | `crates/gpui_windows/src/events.rs`, the pointer leaving | `WM_MOUSELEAVE` and `WM_NCMOUSELEAVE` hand upstream's answer to `bisim::pointer::leave`; `start_tracking_mouse` asks `bisim::pointer::tracking` for its flags | `MouseExited` when the real cursor is off the window; no tracking of the real cursor while the pointer is posted |
+| `crates/gpui/src/taffy.rs`, pixel snapping | `layout_bounds` snaps the absolute edges through `bisim::snap::round`; `AbsoluteLength::to_taffy` hands layout `bisim::snap::length`; `snap_measured_size_to_device_pixels` is `bisim::snap::measured` (three one-line hooks; three `util` imports dropped) | fractions kept through layout, edges snapped half up, as Chrome ([Pixel snapping](#pixel-snapping)) |
+| `crates/gpui/src/window.rs`, pixel snapping | `pixel_snap` and `snap_bounds` round through `bisim::snap::device` (one-line hooks) | the same |
+| `crates/gpui/src/elements/div.rs`, `fast/layers/wheel.rs`, pixel snapping | a scroll container's padding, where its scroll range is worked out, is `bisim::snap::scroll_padding` (one line each); a test's box is 50.5 px (`bisim` note) | a box its content fits in layout does not scroll, wherever it stands |
+| `crates/gpui/src/fast/layout.rs`, `fast/text.rs`, `fast/layers/paint.rs`, pixel snapping | the root's stretched size is `bisim::snap::length`; a text's line height is `bisim::snap::unsnapped`; `snap_offset` rounds through `bisim::snap::device` | the same, and scroll layers snap a scroll offset as `pixel_snap` does |
+| `crates/gpui/src/text_system/line.rs`, a selection over a chip | `paint_line_background` takes the line's `bisim::chips::cuts` and paints each band through `bisim::chips::paint_band` (one line, and three in place of `window.paint_quad`) | a selection leaves a chip's padding out ([Chips](#chips)) |
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
 
 New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `chips.rs`, `decorations.rs`,
 `direction.rs`, `frame_clock.rs`, `glass.rs`, `glide.rs`, `keys.rs`, `letter_spacing.rs`,
-`line_notes.rs`, `monitor.rs`, `pointer.rs`, `reorder.rs`, `run_size.rs`, `smooth_scroll.rs`,
+`line_notes.rs`, `monitor.rs`, `pointer.rs`, `reorder.rs`, `run_size.rs`, `smooth_scroll.rs`, `snap.rs`,
 `text_direction.rs`, `text_hit.rs`, `tooltip.rs`, `tests/`),
 `crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `chips.rs` (tests only), `glass/mod.rs`,
 `glass/glass.hlsl`, `glass/tests.rs`, `keys.rs`, `letter_spacing.rs` (tests only),
@@ -752,6 +764,38 @@ run on Windows, and depends on unrelated stacked work, so it was not
 ported. gpui-fast has none either (only Windows 11's acrylic behind a
 whole window, `fast::backdrop`).
 
+### The backdrop area
+
+(2026-12-10.) A glass reads past its own bounds by three standard
+deviations, so a header just under an app's own title bar picked up the
+bar's colours: in Bisim's Persian layout the chat's glass header showed a
+lime glow under the title bar's mark and its New pill. CSS's
+`backdrop-filter` reads only inside the element's own box. An element
+marked with `glass_backdrop_area()` (Bisim's app marks its content under
+the title bar) bounds what a glass painted wholly inside it reads: the
+capture's region is cut at the area's edge, and the blur mirrors there as
+it does at the window's edge. A glass that reaches out of the area, a menu
+over the title bar, reads as any other.
+
+```rust
+v_flex()
+    .child(title_bar)
+    .child(div().flex_1().glass_backdrop_area().child(content))
+```
+
+The marked element notes its bounds, snapped as its background is, as it
+paints (in `bisim::glass::capture`, `Style::paint`'s hook, before its
+children paint), one area a window, kept until the next one is painted:
+a view replayed without painting keeps it, and a glass painted after it in
+the same frame (its children, a popup) reads it. It costs a comparison of
+rectangles a glass. Test: `bisim::tests::glass`'s
+`a_glass_inside_the_backdrop_area_reads_nothing_past_it` and the
+renderer's `glass_under_a_title_bar_reads_nothing_of_it`. Gaps: the
+renderer aligns a capture's origin down to its shrink factor (8 device
+pixels at the app's blurs), so an area whose top or start is not on that
+grid lets up to 7 pixels past it in (Bisim's 32 px title bar is on it at
+100, 125, 150 and 175 %); a window has one area, the last painted.
+
 ### How it is drawn
 
 `Style::paint` paints two polychrome sprites whose texture ids lie in a
@@ -759,7 +803,8 @@ range no atlas allocates (`GLASS_TEXTURE_BASE`, `0xF800_0000`), the way
 scroll layer tiles and rounded clips travel: a *capture* before the
 element's drop shadows, whose bounds are the region the glass reads (its
 bounds grown by three standard deviations, the bending and two pixels,
-within its content mask), and a *composite* after them: the element's
+within its content mask, and within the window's backdrop area when the
+glass lies wholly inside it, below), and a *composite* after them: the element's
 bounds, mask and radii, with the material in the sprite's tile fields. The
 bounds tree orders the capture past everything painted before it over that
 region and before everything painted after it there, so drawing the scene
@@ -1173,7 +1218,18 @@ What it does:
   reordering of right-to-left text all work from where glyphs stand, so
   they follow: a click in a padding names the character beside it, the
   caret before or after the chip stands outside its box, and a selection
-  of its text covers the box.
+  of its text takes the box's text.
+- **Under a selection** (2026-12-10): a run background over a chip (a
+  selection, a search mark) covers its text and leaves its side paddings
+  to the chip, as Chrome paints a selection over an inline box with
+  padding; over an inline block's text (a time) it is as tall as the
+  block's own line box, not the row, as Chrome paints a selection inside
+  an inline block. `paint_line_background` hands each background band to
+  `bisim::chips::paint_band` with the line's `bisim::chips::cuts` (empty,
+  and so upstream's single quad, on a line without chips). A chip with
+  `backgrounds_cover_padding` is covered whole: a closed spoiler around a
+  chip paints over its padding, as the web's spoiler paints its own
+  background under the chip.
 - **It is painted** first in `paint_line_background`, so a run background
   (a selection, a search mark, a spoiler) shows over it: a box from the
   chip's first glyph to its last, paddings included, rounded at the ends a
@@ -1194,7 +1250,8 @@ area alone gave 18), where the web's is 23, measured again on 2026-12-10
 web draws it, its padding 2 px at each end. A chip beginning a row is flush with the row's
 start, in a left-to-right row and a right-to-left one; a selection dragged
 across chips in either direction takes the same text as the web's, and
-covers a chip's padding too, where Chrome leaves it out.
+since 2026-12-10 leaves a chip's padding out as Chrome does (seen over a
+time in a Persian window, beside the web's).
 
 ### How it works
 
@@ -2222,6 +2279,92 @@ leave is the pointer leaving, never while the window holds the capture;
 a posted pointer arms no tracking). The real
 cursor leaving a window on the screen was not tried: the leave was seen in
 Bisim's app with posted messages (its README).
+
+## Pixel snapping
+
+(2026-12-10.) Upstream rounds every length to a whole device pixel before
+layout, and rounds half toward zero: a line of text 16.5 px tall (11 px at
+a line height of 1.5) was laid out 16 px tall, one 19.5 px tall 19, and a
+page of them ended pixels higher than the web draws it. Bisim's Privacy
+settings card, four 16.5 px captions and three 19.5 px hints, ended at 660
+where Chrome ends it at 664.5. Chrome keeps fractions through layout
+(`LayoutUnit`, 1/64 of a pixel) and snaps where it paints, a box's edge
+with `LayoutUnit::Round`, `floor(x + 0.5)`: 664.5 is drawn up to 665.
+Rounding each length half up instead would have drawn the card 3 px too
+low; keeping the fractions is what lands it.
+
+`bisim::snap` does it as Chrome does:
+
+- **Lengths go to layout unsnapped**, on the 1/64 grid: a style's absolute
+  lengths (`AbsoluteLength::to_taffy`), the window's size given to the root
+  (`fast::layout::stretch_retained_auto_size_to_fill`), and a text's line
+  height (`fast::text::measure_inputs`, and a sized run's,
+  `bisim::run_size::line_height`, both through `bisim::snap::unsnapped`).
+  A scroll container's padding, where its scroll range is worked out
+  (`Interactivity::prepaint` in `elements/div.rs`,
+  `fast::layers::wheel::scroll_max`), is taken on the grid and then down to
+  a whole device pixel (`bisim::snap::scroll_padding`): the range adds it to
+  the content's snapped extent and takes away the box's snapped size, and a
+  padding with a fraction in device pixels (4.25 px, or 2 px at 125 %) taken
+  whole left a box its content fits scrollable by a device pixel when the
+  box stood at a fraction, half a pixel down (seen in a test at the review
+  of 2026-12-10). Taken down, a fitting box never scrolls, and content cut
+  by the box still scrolls fully into view while the far padding is a
+  device pixel or more; under that the range can stop a device pixel short.
+  A measured leaf's height is kept on the
+  grid as well (`taffy::snap_measured_size_to_device_pixels`); its width is
+  still rounded up to a whole device pixel, as upstream does, so text laid
+  out at its own width never wraps.
+- **Edges are snapped half up**: a box's absolute edges after layout
+  (`TaffyLayoutEngine::layout_bounds`), a quad's edges as it is painted
+  (`Window::snap_bounds`), `Window::pixel_snap`, and a scroll offset where
+  scroll layers and the smooth wheel put it
+  (`fast::layers::paint::snap_offset`, `bisim::smooth_scroll`), all through
+  `bisim::snap::round`. A value is first taken to the 1/64 grid, so float
+  noise (16.499998 for 16.5) does not decide a tie, and `floor(x + 0.5)`
+  moves by exactly a whole pixel when its input does, negative coordinates
+  included (a scroll layer's overscan).
+- **Left as upstream has it**: border and stroke widths (snapped before
+  layout, never under one device pixel; Chrome snaps border widths before
+  layout too), content masks (floor and ceiling), glyphs' subpixel variants
+  and a glyph's baseline, with an underline's and a strikethrough's origin
+  that follow it, an SVG's origin inside its box, `Window::pixel_snap_f64`
+  (nothing calls it), and `TextStyle::line_height_in_pixels`
+  (`Window::line_height`), which rounds half away from zero and which GPUI
+  Kit's inputs read.
+
+Seen in Bisim's app at 100 %, Persian, dark, beside the web in Chrome at the
+same size: the Privacy card's rows, Server Settings' list and Channel
+Settings' Overview, which drifted up to 4 px above the web's, now land on
+the web's rows within a pixel. What moves elsewhere: a box centred with an
+odd number of pixels to spare now stands half a pixel lower, rounded down
+where it was rounded up, as Chrome draws it; a text 16.5 or 19.5 px tall
+stacks as the web's, its rows a pixel apart in turn.
+
+Tests: `bisim::snap`'s own (ties, the 1/64 grid, a shift by a whole pixel,
+the Privacy card's steps), `bisim::tests::snap` (a scroll container its
+content fits, at five scales, five paddings and eight places, fractions
+included, does not scroll; one two pixels too short scrolls its content
+into view) and every layout and painting test of the crate.
+Two upstream tests assumed the old rounding and were changed with a `bisim`
+note: `test_fractional_padding_does_not_make_a_fitting_container_scrollable`
+now fits its child in a 50.5 px box (4.25 + 42 + 4.25, which the old
+rounding fitted in 50), and
+`text_laid_out_from_the_cache_paints_the_lines_of_its_box` counts the lines
+a box holds rather than comparing its snapped height with an unsnapped line
+height times the lines.
+
+Known gaps: a list (`elements/list.rs`) measures each item as a layout
+root of its own, so an item's height is snapped on its own and the items
+stack by whole pixels: Bisim's chat rows, 70.5 px tall on the web (a
+one-line message), stack 71 apart where Chrome stacks them 70.5 apart, so
+from the list's anchored end the rows drift half a pixel a row (2 px four
+rows up, seen at the review of 2026-12-10; upstream's rounding drew them 70
+apart, the same drift the other way). GPUI Kit's `InlineFlow` takes its plain line height from
+`Window::pixel_snap`, which now rounds 16.5 up to 17, where a plain text
+line keeps 16.5; at a scale other than 100 % a box's length is fractional
+in device pixels, so equal boxes may be drawn a device pixel apart in
+size, as Chrome draws them.
 
 ## Tests
 

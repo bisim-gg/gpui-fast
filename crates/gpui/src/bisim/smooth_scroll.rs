@@ -519,9 +519,9 @@ fn notch_distance(lines: f64, length: Pixels) -> f64 {
 }
 
 /// The device pixel an offset of `logical` pixels is drawn at, at `scale`:
-/// rounded half toward zero, as scroll layers snap a scroll offset.
+/// rounded half up, as scroll layers snap a scroll offset (`bisim::snap`).
 fn device_pixel(logical: f32, scale: f32) -> f32 {
-    crate::util::round_half_toward_zero(logical * scale)
+    crate::bisim::snap::device(logical, scale)
 }
 
 /// A wheel event over a div's scroll container, its delta mapped onto the

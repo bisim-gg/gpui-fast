@@ -1,10 +1,6 @@
 use crate::{
     AbsoluteLength, App, Bounds, DefiniteLength, Edges, GridTemplate, Length, Pixels, Point, Size,
-    Style, Window, size,
-    util::{
-        ceil_to_device_pixel, round_half_toward_zero, round_stroke_to_device_pixel,
-        round_to_device_pixel,
-    },
+    Style, Window, size, util::round_stroke_to_device_pixel,
 };
 use collections::FxHashSet;
 use std::{fmt::Debug, ops::Range};
@@ -374,8 +370,8 @@ impl TaffyLayoutEngine {
 
         let absolute_far = absolute_outer_origin + Point::from(Size::from(layout_size));
         let snapped_bounds = Bounds::from_corners(
-            absolute_outer_origin.map(round_half_toward_zero),
-            absolute_far.map(round_half_toward_zero),
+            absolute_outer_origin.map(crate::bisim::snap::round),
+            absolute_far.map(crate::bisim::snap::round),
         );
 
         let bounds = (snapped_bounds / scale_factor).map(Pixels);
@@ -415,7 +411,7 @@ impl From<LayoutId> for NodeId {
 }
 
 fn snap_measured_size_to_device_pixels(size: Size<Pixels>, scale_factor: f32) -> Size<f32> {
-    size.map(|d| ceil_to_device_pixel(d.0.max(0.0), scale_factor))
+    crate::bisim::snap::measured(size, scale_factor)
 }
 
 fn border_widths_to_taffy(
@@ -528,7 +524,7 @@ impl ToTaffy<taffy::style::Style> for Style {
 
 impl ToTaffy<f32> for AbsoluteLength {
     fn to_taffy(&self, rem_size: Pixels, scale_factor: f32) -> f32 {
-        round_to_device_pixel(self.to_pixels(rem_size).0, scale_factor)
+        crate::bisim::snap::length(self.to_pixels(rem_size).0, scale_factor)
     }
 }
 

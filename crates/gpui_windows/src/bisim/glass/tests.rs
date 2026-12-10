@@ -34,8 +34,8 @@ use windows::Win32::{
             ID3D11Texture2D,
         },
         Dxgi::{
-            CreateDXGIFactory1, DXGI_ADAPTER_FLAG, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter,
-            IDXGIFactory1, Common::DXGI_SAMPLE_DESC,
+            Common::DXGI_SAMPLE_DESC, CreateDXGIFactory1, DXGI_ADAPTER_FLAG,
+            DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter, IDXGIFactory1,
         },
     },
 };
@@ -330,6 +330,7 @@ fn plain(blur: f32) -> Glass {
         refraction: 0.,
         refraction_width: px(0.),
         rim: 0.,
+        backdrop_area: false,
     }
 }
 
@@ -417,6 +418,67 @@ fn glass_over_one_colour_is_that_colour() {
     }
 }
 
+/// A glass header just under a lime title bar, in a window whose content
+/// under the bar is its backdrop area: no lime reaches it. Without the area
+/// its blur, three sigmas tall, reads the bar.
+#[test]
+fn glass_under_a_title_bar_reads_nothing_of_it() {
+    let mut harness = harness!();
+    let (width, height) = (240, 160);
+    let lime = 0xc6f432ff;
+    let ground = 0x202024ff;
+    let header = sp(0., 32., 240., 48.);
+    let content = sp(0., 32., 240., 128.);
+    let render = |harness: &mut Harness, backdrop: Option<Bounds<ScaledPixels>>| {
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(sp(0., 0., 240., 32.), lime));
+        scene.insert_primitive(quad(content, ground));
+        let [capture, composite] = gpui::glass_sprites_in(
+            &plain(18.),
+            header,
+            everywhere(),
+            backdrop,
+            Corners::default(),
+            1.,
+            false,
+        )
+        .expect("visible glass");
+        scene.insert_primitive(capture);
+        scene.insert_primitive(composite);
+        scene.finish();
+        harness.render(&scene, (width, height), rgba(0x000000ff))
+    };
+    // The greenest the header's top rows get: green over the mean of red
+    // and blue.
+    let glow = |pixels: &[u8]| {
+        (32..40)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                let [r, g, b, _] = pixel(pixels, width, x, y);
+                g as i32 - (r as i32 + b as i32) / 2
+            })
+            .max()
+            .unwrap()
+    };
+    let unbounded = render(&mut harness, None);
+    assert!(
+        glow(&unbounded) > 20,
+        "the bar shows without the area: {}",
+        glow(&unbounded)
+    );
+    let bounded = render(&mut harness, Some(content));
+    assert!(
+        glow(&bounded) <= 4,
+        "lime in the header: {}",
+        glow(&bounded)
+    );
+    let expected = [0x20, 0x20, 0x24, 0xff];
+    for (x, y) in [(10, 32), (120, 33), (230, 40), (120, 79)] {
+        let found = pixel(&bounded, width, x, y);
+        assert!(close(found, expected, 2), "({x}, {y}) is {found:?}");
+    }
+}
+
 /// The Oklab lightness of an sRGB pixel.
 fn oklab_lightness([r, g, b, _]: [u8; 4]) -> f32 {
     let linear = |v: u8| {
@@ -462,7 +524,10 @@ fn a_lightness_ceiling_darkens_white_and_leaves_dark_alone() {
         );
         let outside = pixel(&pixels, width, 5, 5);
         let [r, g, b, a] = color.to_be_bytes();
-        assert!(close(outside, [r, g, b, a], 1), "outside the glass: {outside:?}");
+        assert!(
+            close(outside, [r, g, b, a], 1),
+            "outside the glass: {outside:?}"
+        );
     }
 }
 

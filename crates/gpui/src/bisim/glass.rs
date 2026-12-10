@@ -34,6 +34,14 @@
 //!   tile, which nothing else reads for these ids. The renderer draws the
 //!   material there from what the capture read.
 //!
+//! An element marked as a backdrop area ([`GlassStyled::glass_backdrop_area`],
+//! an app's content under its own title bar) bounds what a glass painted
+//! wholly inside it reads: its reach stops at the area's edge, where the
+//! blur mirrors, so a header under a title bar picks up nothing of the title
+//! bar's colours, as CSS reads only inside a `backdrop-filter`'s own box.
+//! A glass reaching out of the area (a menu over the title bar) reads as
+//! before.
+//!
 //! Both are plain sprites, so they survive what the scene does to primitives
 //! (retained views replayed, scroll layers translating and clipping them,
 //! rounded clips moving them into a scene of their own) as any sprite does.
@@ -42,11 +50,14 @@
 
 use crate::{
     AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, ContentMask, Corners, DevicePixels,
-    Pixels, PolychromeSprite, ScaledPixels, Style, Styled, TileId, Window, point, px, size,
+    Pixels, PolychromeSprite, ScaledPixels, Style, Styled, TileId, Window, WindowId, point, px,
+    size,
 };
+use collections::FxHashMap;
 use refineable::Refineable;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 
 /// The texture id of a glass capture sprite; a composite's is one past it.
 /// Above the dynamic textures' range (`0xE000_0000`), the scroll layer
@@ -110,6 +121,11 @@ pub struct Glass {
     /// brightest where the edge faces the light, which comes from the top
     /// and the start side (the right in a right-to-left layout).
     pub rim: f32,
+    /// Not a material: this element is a backdrop area, so a glass painted
+    /// wholly inside its bounds reads nothing past them. Set it through
+    /// [`GlassStyled::glass_backdrop_area`]; [`GlassStyled::glass`] leaves
+    /// it as it is.
+    pub backdrop_area: bool,
 }
 
 impl Default for Glass {
@@ -122,6 +138,7 @@ impl Default for Glass {
             refraction: 0.,
             refraction_width: px(0.),
             rim: 0.,
+            backdrop_area: false,
         }
     }
 }
@@ -138,6 +155,7 @@ impl Glass {
             refraction: 0.35,
             refraction_width: px(0.),
             rim: 0.55,
+            backdrop_area: false,
         }
     }
 
@@ -152,6 +170,7 @@ impl Glass {
             refraction: 0.6,
             refraction_width: px(0.),
             rim: 0.8,
+            backdrop_area: false,
         }
     }
 
@@ -213,6 +232,18 @@ pub trait GlassStyled: Styled + Sized {
         self
     }
 
+    /// Makes this element a backdrop area: a glass painted wholly inside it
+    /// reads what is behind it only within this element's bounds, its blur
+    /// mirrored at their edge, so nothing painted around the area (a title
+    /// bar above an app's content) shows in it. A glass reaching out of the
+    /// area reads as any other. The area is the last one painted in the
+    /// window: mark one element, painted on every frame (an app's content
+    /// under its title bar).
+    fn glass_backdrop_area(mut self) -> Self {
+        self.style().glass.backdrop_area = Some(true);
+        self
+    }
+
     /// Sets every part of the material at once ([`Glass::regular`], [`Glass::clear`]).
     fn glass(mut self, glass: Glass) -> Self {
         let refinement = &mut self.style().glass;
@@ -258,6 +289,7 @@ impl Painted {
             &style.glass,
             window.snap_bounds(bounds),
             window.snapped_content_mask(),
+            backdrop_area(window),
             window.scale_factor(),
             style.direction.is_rtl(),
             window.element_opacity(),
@@ -265,11 +297,13 @@ impl Painted {
     }
 
     /// The glass of `bounds` within `content_mask`, both snapped to device
-    /// pixels, at `scale` device pixels a pixel.
+    /// pixels, at `scale` device pixels a pixel, in the window's backdrop
+    /// area `backdrop` if it has one.
     fn of(
         glass: &Glass,
         bounds: Bounds<ScaledPixels>,
         content_mask: ContentMask<ScaledPixels>,
+        backdrop: Option<Bounds<ScaledPixels>>,
         scale: f32,
         rtl: bool,
         opacity: f32,
@@ -302,6 +336,7 @@ impl Painted {
             ),
         )
         .intersect(&content_mask.bounds);
+        let region = within_backdrop(region, visible, backdrop);
         Some(Painted {
             bounds,
             content_mask,
@@ -392,9 +427,47 @@ fn tile(index: u32, tile_id: u32, padding: u32, [a, b, c, d]: [i32; 4]) -> Atlas
     }
 }
 
+/// The region a glass whose visible part is `visible` reads, `region`, kept
+/// inside the backdrop area `backdrop` when the glass lies wholly in it.
+fn within_backdrop(
+    region: Bounds<ScaledPixels>,
+    visible: Bounds<ScaledPixels>,
+    backdrop: Option<Bounds<ScaledPixels>>,
+) -> Bounds<ScaledPixels> {
+    match backdrop {
+        Some(area)
+            if area.left() <= visible.left()
+                && area.top() <= visible.top()
+                && visible.right() <= area.right()
+                && visible.bottom() <= area.bottom() =>
+        {
+            region.intersect(&area)
+        }
+        _ => region,
+    }
+}
+
+thread_local! {
+    /// Each window's backdrop area, in device pixels, as last painted.
+    static BACKDROP_AREAS: RefCell<FxHashMap<WindowId, Bounds<ScaledPixels>>> =
+        RefCell::new(FxHashMap::default());
+}
+
+/// The backdrop area last painted in `window`.
+fn backdrop_area(window: &Window) -> Option<Bounds<ScaledPixels>> {
+    let id = window.handle.window_id();
+    BACKDROP_AREAS.with(|areas| areas.borrow().get(&id).copied())
+}
+
 /// `Style::paint`'s hook before the element's drop shadows: where the glass
-/// reads what is behind it.
+/// reads what is behind it. An element marked as a backdrop area notes its
+/// bounds here, before its children paint.
 pub(crate) fn capture(style: &Style, bounds: Bounds<Pixels>, window: &mut Window) {
+    if style.glass.backdrop_area {
+        let id = window.handle.window_id();
+        let area = window.snap_bounds(bounds);
+        BACKDROP_AREAS.with(|areas| areas.borrow_mut().insert(id, area));
+    }
     let Some(painted) = Painted::new(style, bounds, window) else {
         return;
     };
@@ -435,7 +508,21 @@ pub fn glass_sprites(
     scale: f32,
     rtl: bool,
 ) -> Option<[PolychromeSprite; 2]> {
-    let painted = Painted::of(glass, bounds, content_mask, scale, rtl, 1.)?;
+    glass_sprites_in(glass, bounds, content_mask, None, corner_radii, scale, rtl)
+}
+
+/// [`glass_sprites`] in a window whose backdrop area is `backdrop`.
+#[doc(hidden)]
+pub fn glass_sprites_in(
+    glass: &Glass,
+    bounds: Bounds<ScaledPixels>,
+    content_mask: ContentMask<ScaledPixels>,
+    backdrop: Option<Bounds<ScaledPixels>>,
+    corner_radii: Corners<ScaledPixels>,
+    scale: f32,
+    rtl: bool,
+) -> Option<[PolychromeSprite; 2]> {
+    let painted = Painted::of(glass, bounds, content_mask, backdrop, scale, rtl, 1.)?;
     Some([painted.capture(), painted.composite(corner_radii)])
 }
 

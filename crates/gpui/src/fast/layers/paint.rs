@@ -1072,7 +1072,5 @@ pub(crate) fn snap_offset(
     if !compiled {
         return offset;
     }
-    offset.map(|value| {
-        crate::px(crate::util::round_half_toward_zero(value.0 * scale_factor) / scale_factor)
-    })
+    offset.map(|value| crate::px(crate::bisim::snap::device(value.0, scale_factor) / scale_factor))
 }
