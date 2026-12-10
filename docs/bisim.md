@@ -103,9 +103,11 @@ prints Persian test strings, which the console's code page cannot.
   and the x a character covers, are its glyph cluster's: from its glyph's x
   to the next glyph's on its right (`bisim::bidi::cells`), a glyph that
   draws nothing (a zero width non-joiner) giving way to the glyph beside it
-  at the same x; a mark that draws nothing and has no glyph (an isolate's)
+  at the same x, to a 256th of a pixel (DirectWrite's sums can leave such a
+  mark a hair right of its letter in a right to left run); a mark that draws nothing and has no glyph (an isolate's)
   is in no cluster's range, so painting a range from it does not paint the
-  letter before it. #57239 took the character between two boundaries' x
+  letter before it. A link's pointer stretches end at cell starts too, so
+  the hand shows where a click finds the link. #57239 took the character between two boundaries' x
   positions instead (and this branch after it the pair of boundaries one
   character apart), which goes wrong where runs meet: both digits of «25»
   in a Persian sentence have the number's start and end on their outer

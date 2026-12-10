@@ -332,16 +332,14 @@ fn cells(
     last: usize,
 ) -> Vec<(Range<Pixels>, Range<usize>)> {
     let mut sorted = glyphs.to_vec();
-    sorted.sort_by(|a, b| {
-        by_x(&a.position.x, &b.position.x)
-            .then_with(|| draws(text, a.index).cmp(&draws(text, b.index)))
-    });
+    let lefts = cell_order(text, &mut sorted);
     let mut cells = Vec::<(Range<Pixels>, usize)>::with_capacity(sorted.len());
     for (ix, glyph) in sorted.iter().enumerate() {
-        let right = sorted.get(ix + 1).map_or(end, |next| next.position.x);
+        let left = lefts[ix];
+        let right = lefts.get(ix + 1).copied().unwrap_or(end).max(left);
         match cells.last_mut() {
             Some((x, index)) if *index == glyph.index => x.end = right,
-            _ => cells.push((glyph.position.x..right, glyph.index)),
+            _ => cells.push((left..right, glyph.index)),
         }
     }
     let mut starts = cells.iter().map(|(_, index)| *index).collect::<Vec<_>>();
@@ -379,6 +377,30 @@ pub(crate) struct Row {
 
 fn by_x(a: &Pixels, b: &Pixels) -> Ordering {
     a.partial_cmp(b).unwrap_or(Ordering::Equal)
+}
+
+/// Puts `glyphs` in the order their cells run left to right and gives the x
+/// each cell begins at. Glyphs at the same x, to a 256th of a pixel, put a
+/// glyph that draws nothing first, so the glyph that shows takes the cell:
+/// in a right-to-left run DirectWrite sums a zero width non-joiner's x and
+/// the letter's in different orders, which can leave the mark a hair to the
+/// letter's right. A cell never begins left of the one before it.
+pub(crate) fn cell_order(text: &str, glyphs: &mut [&ShapedGlyph]) -> Vec<Pixels> {
+    let key = |x: Pixels| (x.0 * 256.).round() as i64;
+    glyphs.sort_by(|a, b| {
+        key(a.position.x)
+            .cmp(&key(b.position.x))
+            .then_with(|| draws(text, a.index).cmp(&draws(text, b.index)))
+            .then_with(|| by_x(&a.position.x, &b.position.x))
+    });
+    let mut left = Pixels(f32::NEG_INFINITY);
+    glyphs
+        .iter()
+        .map(|glyph| {
+            left = left.max(glyph.position.x);
+            left
+        })
+        .collect()
 }
 
 /// The caret stops of the glyphs `glyphs`, which show `logical` of `text`

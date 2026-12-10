@@ -244,6 +244,29 @@ fn test_an_isolate_mark_without_a_glyph_paints_no_cluster_beside_it() {
     );
 }
 
+/// In a right-to-left run DirectWrite can leave a zero width non-joiner a
+/// hair to the right of the letter it follows: the letter still takes its
+/// whole span.
+#[test]
+fn test_a_mark_a_hair_right_of_its_letter_does_not_take_the_letter() {
+    // א ב, a zero width non-joiner, ג, right to left.
+    let text = "\u{5d0}\u{5d1}\u{200c}\u{5d2}";
+    let line = shaped_line(
+        text,
+        30.,
+        vec![
+            glyph_at(0., 7),
+            glyph_at(10., 2),
+            glyph_at(10.000_001, 4),
+            glyph_at(20., 0),
+        ],
+    );
+    assert_eq!(line.index_for_x(px(15.)), Some(2));
+    let painted = line.x_ranges_for_range(2..4);
+    assert_eq!(painted.len(), 1);
+    assert!(painted[0].end - painted[0].start > px(9.9));
+}
+
 /// A two-digit number inside right-to-left text: its digits' outer edges
 /// each hold two boundaries (the number's start and end), and the digit
 /// under a point is the one whose glyph covers it, not the pair of

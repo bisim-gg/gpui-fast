@@ -259,10 +259,15 @@ pub(crate) fn clickable_stretches(
             ))
         };
         let mut open: Option<Pixels> = None;
+        // Every caret stop's x and every cell's start: `index_for_x` keeps
+        // one answer between two of them (a cluster drawn with a mark
+        // begins at its base, left of the stop after it in a right to left
+        // run), so each piece's middle stands for the piece.
         let mut edges = stops
             .by_x
             .iter()
             .map(|position| position.x)
+            .chain(stops.cells.iter().map(|(x, _)| x.start))
             .filter(|x| *x >= row.x.start && *x <= row.x.end)
             .collect::<Vec<_>>();
         edges.push(row.x.start);

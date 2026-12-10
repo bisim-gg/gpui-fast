@@ -740,3 +740,35 @@ fn a_tab_between_latin_words_in_a_persian_row_reads_right_to_left() {
     assert_eq!(row.hit(px(28.)).0, 10);
     assert_eq!(row.hit(px(12.)).0, 11);
 }
+
+#[test]
+fn a_mark_a_hair_right_of_its_letter_leaves_the_letter_its_halves() {
+    // א ב, a zero width non-joiner, ג, right to left; the mark's x is the
+    // letter's to within a float's last bit.
+    let text = "\u{5d0}\u{5d1}\u{200c}\u{5d2}";
+    let line = line_of(
+        text,
+        30.,
+        &[(7, 0.), (2, 10.), (4, 10.000_001), (0, 20.)],
+        &[],
+    );
+    let row = drag_rows(&line).remove(0);
+    // ב's right half is before it, its left half after it.
+    assert_eq!(row.hit(px(18.)).0, 2);
+    assert_eq!(row.hit(px(12.)).0, 4);
+}
+
+#[test]
+fn a_pile_of_marks_at_one_x_keeps_a_drag_cheap() {
+    // "a", 2000 zero width spaces, "b": every space's glyph at one x.
+    let text: &'static str = Box::leak(format!("a{}b", "\u{200b}".repeat(2000)).into_boxed_str());
+    let mut glyphs = vec![(0, 0.)];
+    glyphs.extend((0..2000).map(|i| (1 + 3 * i, 10.)));
+    glyphs.push((text.len() - 1, 10.));
+    let line = line_of(text, 20., &glyphs, &[]);
+    let row = drag_rows(&line).remove(0);
+    let started = std::time::Instant::now();
+    let range = row.range_between(px(7.), px(11.));
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert_eq!(range, 1..text.len() - 1);
+}

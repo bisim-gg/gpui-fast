@@ -452,3 +452,69 @@ fn only_a_text_the_paragraphs_start_moves_is_noted_with_it() {
     assert_eq!(alignment(&persian), paragraph_start());
     assert_eq!(alignment(&english), Alignment::default());
 }
+
+/// A right-to-left cluster drawn as a letter and a mark (its x right of the
+/// letter's): the link's stretch is where a click finds the link.
+#[test]
+fn a_link_stretch_ends_where_a_cluster_with_a_mark_begins() {
+    // א with qamats, then ב, right to left: ב 0..10, א 10..20, its mark at 13.
+    let text = "\u{5d0}\u{5b8}\u{5d1}";
+    let layout_of = || {
+        let unwrapped = Arc::new(LineLayout {
+            font_size: px(16.),
+            width: px(20.),
+            ascent: px(12.),
+            descent: px(4.),
+            runs: vec![ShapedRun {
+                font_id: FontId(0),
+                glyphs: [(4, 0.), (0, 10.), (0, 13.)]
+                    .iter()
+                    .map(|(index, x)| ShapedGlyph {
+                        id: GlyphId(0),
+                        position: point(px(*x), px(0.)),
+                        index: *index,
+                        is_emoji: false,
+                    })
+                    .collect(),
+            }],
+            len: text.len(),
+        });
+        let layout = Arc::new(WrappedLineLayout {
+            unwrapped_layout: unwrapped,
+            wrap_boundaries: SmallVec::new(),
+            wrap_width: None,
+        });
+        WrappedLine {
+            layout: wrap_logically(layout, text, None),
+            text: text.into(),
+            decoration_runs: Vec::new(),
+        }
+    };
+    let line = layout_of();
+    let layout = text_layout(
+        layout_of(),
+        Bounds::new(point(px(0.), px(0.)), size(px(20.), px(20.))),
+        px(20.),
+    );
+    let stretches_of = |link: std::ops::Range<usize>| {
+        let mut stretches = Vec::new();
+        clickable_stretches(
+            &layout,
+            &line,
+            px(20.),
+            px(20.),
+            |ix| link.contains(&ix),
+            |stretch| stretches.push(stretch),
+        );
+        stretches
+    };
+    let bet = text.find('\u{5d1}').unwrap();
+    assert_eq!(
+        stretches_of(bet..text.len()),
+        [bounds(point(px(0.), px(0.)), size(px(10.), px(20.)))]
+    );
+    assert_eq!(
+        stretches_of(0..bet),
+        [bounds(point(px(10.), px(0.)), size(px(10.), px(20.)))]
+    );
+}

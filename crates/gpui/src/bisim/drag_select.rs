@@ -25,10 +25,10 @@
 //! what shows. Checked against a browser's own drags (`tests/drag_select.rs`)
 //! and in the Bisim app on its own fonts.
 
-use crate::bisim::bidi::draws;
+use crate::bisim::bidi::cell_order;
 use crate::{LayoutDirection, Pixels, Point, ShapedGlyph, TextLayout, WrappedLine, px};
 use smallvec::SmallVec;
-use std::{cmp::Ordering, ops::Range};
+use std::ops::Range;
 use unicode_bidi::BidiInfo;
 
 /// A glyph cluster of a row: the x span it shows in, the characters it
@@ -69,9 +69,11 @@ struct End {
 /// cells come from the same glyph positions, so only rounding parts them.
 const SAME_X: f32 = 0.01;
 
-fn by_x(a: &Pixels, b: &Pixels) -> Ordering {
-    a.partial_cmp(b).unwrap_or(Ordering::Equal)
-}
+/// The most carets one x stands for. Where runs meet a few stand at one x;
+/// a text of nothing but marks that draw nothing could stack thousands
+/// there, and a drag weighs every pair of its ends' carets against every
+/// cell.
+const MAX_CARETS: usize = 8;
 
 /// The rows of `line` as a drag reads them.
 pub(crate) fn drag_rows(line: &WrappedLine) -> Vec<DragRow> {
@@ -91,12 +93,9 @@ pub(crate) fn drag_rows(line: &WrappedLine) -> Vec<DragRow> {
         .map(|(row_ix, row)| {
             let mut row_glyphs = glyphs.get(row.glyphs.clone()).unwrap_or_default().to_vec();
             // A glyph drawing nothing (an isolate's mark) shares its x with
-            // the glyph beside it; put it first, so the glyph that shows
+            // the glyph beside it; it goes first, so the glyph that shows
             // takes the cell up to the next x.
-            row_glyphs.sort_by(|a, b| {
-                by_x(&a.position.x, &b.position.x)
-                    .then_with(|| draws(text, a.index).cmp(&draws(text, b.index)))
-            });
+            let lefts = cell_order(text, &mut row_glyphs);
             // The row's end: before the spaces hanging at a soft wrap, and
             // a mark opening an isolate after them (the isolate begins on
             // the next row).
@@ -163,9 +162,8 @@ pub(crate) fn drag_rows(line: &WrappedLine) -> Vec<DragRow> {
             let mut cells = Vec::<Cell>::with_capacity(row_glyphs.len());
             let mut last_index = None;
             for (ix, glyph) in row_glyphs.iter().enumerate() {
-                let right = row_glyphs
-                    .get(ix + 1)
-                    .map_or(row.x.end, |next| next.position.x);
+                let left = lefts[ix];
+                let right = lefts.get(ix + 1).copied().unwrap_or(row.x.end).max(left);
                 if last_index == Some(glyph.index)
                     && let Some(last) = cells.last_mut()
                 {
@@ -183,7 +181,7 @@ pub(crate) fn drag_rows(line: &WrappedLine) -> Vec<DragRow> {
                     start..end_of(start)
                 };
                 cells.push(Cell {
-                    x: glyph.position.x..right,
+                    x: left..right,
                     logical,
                     rtl,
                 });
@@ -255,7 +253,7 @@ impl DragRow {
         let mut carets = SmallVec::<[usize; 4]>::new();
         let near = |edge: Pixels| (f32::from(edge) - f32::from(x)).abs() < SAME_X;
         let mut push = |caret: usize| {
-            if !carets.contains(&caret) {
+            if carets.len() < MAX_CARETS && !carets.contains(&caret) {
                 carets.push(caret);
             }
         };
