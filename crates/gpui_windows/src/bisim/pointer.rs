@@ -54,9 +54,17 @@ fn left(posted: bool, cursor_on_window: Option<bool>, captured: bool) -> bool {
 
 /// After upstream's handling of a leave (`handled`, its answer), sends
 /// `MouseExited` to the window when the pointer left it.
-pub(crate) fn leave(handled: Option<isize>, inner: &WindowsWindowInner, hwnd: HWND) -> Option<isize> {
+pub(crate) fn leave(
+    handled: Option<isize>,
+    inner: &WindowsWindowInner,
+    hwnd: HWND,
+) -> Option<isize> {
     let captured = unsafe { GetCapture() } == hwnd;
-    if !left(gpui::bisim_pointer::posted_input(), cursor_on(hwnd), captured) {
+    if !left(
+        gpui::bisim_pointer::posted_input(),
+        cursor_on(hwnd),
+        captured,
+    ) {
         return handled;
     }
     let scale = inner.state.scale_factor.get();
@@ -91,7 +99,9 @@ fn cursor_on(hwnd: HWND) -> Option<bool> {
 fn cursor_in(hwnd: HWND) -> Option<POINT> {
     let mut at = POINT::default();
     unsafe { GetCursorPos(&mut at) }.ok()?;
-    unsafe { ScreenToClient(hwnd, &mut at) }.as_bool().then_some(at)
+    unsafe { ScreenToClient(hwnd, &mut at) }
+        .as_bool()
+        .then_some(at)
 }
 
 /// The mouse button held as the pointer leaves, as a move reports it.

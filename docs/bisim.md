@@ -1187,10 +1187,11 @@ What it does:
 Seen in Bisim's native app at 100 %, 1264 x 792, beside the web in Chrome
 at the same size, Persian and English, dark: inline code 77 px wide in
 both ("cargo test"), its box 19 px tall; a time 25 px tall and as wide as
-the web's (40.8 px for «۱۳:۳۰»); a mention 23 px tall in Persian (with
+the web's (40.8 px for «۱۳:۳۰»); a mention 24 px tall in Persian (with
 `content_font` Vazirmatn's, the web's first font there; Inter's content
-area alone gave 18) and 19 in English, both as the web draws them, its
-padding 2 px at each end. A chip beginning a row is flush with the row's
+area alone gave 18), where the web's is 23, measured again on 2026-12-10
+(the app's Vazirmatn file against the web's), and 19 in English as the
+web draws it, its padding 2 px at each end. A chip beginning a row is flush with the row's
 start, in a left-to-right row and a right-to-left one; a selection dragged
 across chips in either direction takes the same text as the web's, and
 covers a chip's padding too, where Chrome leaves it out.

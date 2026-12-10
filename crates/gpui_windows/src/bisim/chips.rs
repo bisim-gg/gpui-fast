@@ -223,9 +223,10 @@ mod tests {
                 None,
             )?;
             let line = &wrapped[0];
-            let first = line.wrap_boundaries().first().map(|wrap| {
-                line.unwrapped_layout.runs[wrap.run_ix].glyphs[wrap.glyph_ix].index
-            });
+            let first = line
+                .wrap_boundaries()
+                .first()
+                .map(|wrap| line.unwrapped_layout.runs[wrap.run_ix].glyphs[wrap.glyph_ix].index);
             assert_eq!(first, Some(at), "{chip:?}");
         }
         Ok(())

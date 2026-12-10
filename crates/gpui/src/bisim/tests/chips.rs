@@ -677,13 +677,19 @@ fn a_row_breaks_before_the_isolate_a_mention_opens_after_a_space() {
             lay_out(
                 &mut line,
                 text,
-                &runs(&[(open, FontId(0)), (close + 3 - open, chip), (text.len() - close - 3, FontId(0))]),
+                &runs(&[
+                    (open, FontId(0)),
+                    (close + 3 - open, chip),
+                    (text.len() - close - 3, FontId(0)),
+                ]),
                 &NoopTextSystem::new(),
             );
         }
         // Narrower than "ab with @cd", wider than "ab with ".
         let wraps = line.compute_wrap_boundaries(text, px(90.), None, &mut Default::default());
-        let first = wraps.first().map(|wrap| line.runs[wrap.run_ix].glyphs[wrap.glyph_ix].index);
+        let first = wraps
+            .first()
+            .map(|wrap| line.runs[wrap.run_ix].glyphs[wrap.glyph_ix].index);
         assert_eq!(first, Some(11), "{chip:?}");
         if chip.is_some() {
             // The row begins with the chip's padding.
