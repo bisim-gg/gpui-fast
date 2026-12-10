@@ -63,12 +63,24 @@ pub(crate) fn measured(size: Size<Pixels>, scale: f32) -> Size<f32> {
 }
 
 /// A length as layout holds it, in logical pixels: on the 1/64 grid, not
-/// snapped. A text's line height, so rows 16.5 px tall stack as the web's,
-/// and a scroll container's padding where its scroll range is worked out
-/// (as layout placed its content).
+/// snapped. A text's line height, so rows 16.5 px tall stack as the web's.
 pub(crate) fn unsnapped(value: Pixels, window: &Window) -> Pixels {
     let scale = window.scale_factor();
     px(layout_unit(value.0 * scale) / scale)
+}
+
+/// A scroll container's padding where its scroll range is worked out, in
+/// logical pixels: on the 1/64 grid, then down to a whole device pixel. The
+/// range adds it to its content's extent and takes the box's size away, and
+/// both of those are snapped edges; a padding with a fraction in device
+/// pixels (4.25 px, or 2 px at 125 %) added whole left a box its content
+/// fits scrollable by a device pixel where the box stood at a fraction (half
+/// a pixel down). Taken down, it never does; a box whose content overflows
+/// it by more than its paddings' fractions still scrolls. A whole padding
+/// is taken as it is.
+pub(crate) fn scroll_padding(value: Pixels, window: &Window) -> Pixels {
+    let scale = window.scale_factor();
+    px(layout_unit(value.0.max(0.) * scale).floor() / scale)
 }
 
 #[cfg(test)]

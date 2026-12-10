@@ -487,7 +487,7 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui_windows/src/events.rs`, the pointer leaving | `WM_MOUSELEAVE` and `WM_NCMOUSELEAVE` hand upstream's answer to `bisim::pointer::leave`; `start_tracking_mouse` asks `bisim::pointer::tracking` for its flags | `MouseExited` when the real cursor is off the window; no tracking of the real cursor while the pointer is posted |
 | `crates/gpui/src/taffy.rs`, pixel snapping | `layout_bounds` snaps the absolute edges through `bisim::snap::round`; `AbsoluteLength::to_taffy` hands layout `bisim::snap::length`; `snap_measured_size_to_device_pixels` is `bisim::snap::measured` (three one-line hooks; three `util` imports dropped) | fractions kept through layout, edges snapped half up, as Chrome ([Pixel snapping](#pixel-snapping)) |
 | `crates/gpui/src/window.rs`, pixel snapping | `pixel_snap` and `snap_bounds` round through `bisim::snap::device` (one-line hooks) | the same |
-| `crates/gpui/src/elements/div.rs`, `fast/layers/wheel.rs`, pixel snapping | a scroll container's padding, where its scroll range is worked out, is `bisim::snap::unsnapped` (one line each); a test's box is 50.5 px (`bisim` note) | a box its content fits in layout does not scroll |
+| `crates/gpui/src/elements/div.rs`, `fast/layers/wheel.rs`, pixel snapping | a scroll container's padding, where its scroll range is worked out, is `bisim::snap::scroll_padding` (one line each); a test's box is 50.5 px (`bisim` note) | a box its content fits in layout does not scroll, wherever it stands |
 | `crates/gpui/src/fast/layout.rs`, `fast/text.rs`, `fast/layers/paint.rs`, pixel snapping | the root's stretched size is `bisim::snap::length`; a text's line height is `bisim::snap::unsnapped`; `snap_offset` rounds through `bisim::snap::device` | the same, and scroll layers snap a scroll offset as `pixel_snap` does |
 | `crates/gpui/src/text_system/line.rs`, a selection over a chip | `paint_line_background` takes the line's `bisim::chips::cuts` and paints each band through `bisim::chips::paint_band` (one line, and three in place of `window.paint_quad`) | a selection leaves a chip's padding out ([Chips](#chips)) |
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
@@ -2300,11 +2300,18 @@ low; keeping the fractions is what lands it.
   (`fast::layout::stretch_retained_auto_size_to_fill`), and a text's line
   height (`fast::text::measure_inputs`, and a sized run's,
   `bisim::run_size::line_height`, both through `bisim::snap::unsnapped`).
-  A scroll container's padding is read the same way where its scroll range
-  is worked out (`Interactivity::prepaint` in `elements/div.rs`,
-  `fast::layers::wheel::scroll_max`), so a box its content fits in layout
-  does not scroll by the half pixel the padding would gain if it were
-  snapped there. A measured leaf's height is kept on the
+  A scroll container's padding, where its scroll range is worked out
+  (`Interactivity::prepaint` in `elements/div.rs`,
+  `fast::layers::wheel::scroll_max`), is taken on the grid and then down to
+  a whole device pixel (`bisim::snap::scroll_padding`): the range adds it to
+  the content's snapped extent and takes away the box's snapped size, and a
+  padding with a fraction in device pixels (4.25 px, or 2 px at 125 %) taken
+  whole left a box its content fits scrollable by a device pixel when the
+  box stood at a fraction, half a pixel down (seen in a test at the review
+  of 2026-12-10). Taken down, a fitting box never scrolls, and content cut
+  by the box still scrolls fully into view while the far padding is a
+  device pixel or more; under that the range can stop a device pixel short.
+  A measured leaf's height is kept on the
   grid as well (`taffy::snap_measured_size_to_device_pixels`); its width is
   still rounded up to a whole device pixel, as upstream does, so text laid
   out at its own width never wraps.
@@ -2335,7 +2342,10 @@ where it was rounded up, as Chrome draws it; a text 16.5 or 19.5 px tall
 stacks as the web's, its rows a pixel apart in turn.
 
 Tests: `bisim::snap`'s own (ties, the 1/64 grid, a shift by a whole pixel,
-the Privacy card's steps) and every layout and painting test of the crate.
+the Privacy card's steps), `bisim::tests::snap` (a scroll container its
+content fits, at five scales, five paddings and eight places, fractions
+included, does not scroll; one two pixels too short scrolls its content
+into view) and every layout and painting test of the crate.
 Two upstream tests assumed the old rounding and were changed with a `bisim`
 note: `test_fractional_padding_does_not_make_a_fitting_container_scrollable`
 now fits its child in a 50.5 px box (4.25 + 42 + 4.25, which the old
@@ -2344,7 +2354,13 @@ rounding fitted in 50), and
 a box holds rather than comparing its snapped height with an unsnapped line
 height times the lines.
 
-Known gaps: GPUI Kit's `InlineFlow` takes its plain line height from
+Known gaps: a list (`elements/list.rs`) measures each item as a layout
+root of its own, so an item's height is snapped on its own and the items
+stack by whole pixels: Bisim's chat rows, 70.5 px tall on the web (a
+one-line message), stack 71 apart where Chrome stacks them 70.5 apart, so
+from the list's anchored end the rows drift half a pixel a row (2 px four
+rows up, seen at the review of 2026-12-10; upstream's rounding drew them 70
+apart, the same drift the other way). GPUI Kit's `InlineFlow` takes its plain line height from
 `Window::pixel_snap`, which now rounds 16.5 up to 17, where a plain text
 line keeps 16.5; at a scale other than 100 % a box's length is fractional
 in device pixels, so equal boxes may be drawn a device pixel apart in
