@@ -699,45 +699,53 @@ fn drags_on_the_apps_layouts_select_what_the_browser_selects() {
 
 #[test]
 fn a_mark_opening_an_isolate_on_the_next_row_is_not_the_row_end() {
-    // "ab ", then "cd" isolated on the next row; the marks have no glyph.
+    // "ab ", then "cd" isolated on the next row; the marks have no glyph
+    // (DirectWrite with Segoe UI at 16px, its x positions).
     let text = "ab \u{2068}cd\u{2069}";
     let line = line_of(
         text,
-        50.,
-        &[(0, 0.), (1, 10.), (2, 20.), (6, 30.), (7, 40.)],
+        38.742_188,
+        &[
+            (0, 0.),
+            (1, 8.140_625),
+            (2, 17.546_875),
+            (6, 21.929_688),
+            (7, 29.320_313),
+        ],
         &[3],
     );
     let rows = drag_rows(&line);
     assert_eq!(&text[rows[0].range_between(px(2.), px(35.))], "ab");
     // Into the next row the space and the mark are taken along.
     assert_eq!(rows[0].edge_caret(px(2.), true), 0);
-    assert_eq!(rows[1].edge_caret(px(32.), false), 6);
+    assert_eq!(rows[1].edge_caret(px(23.), false), 6);
 }
 
 #[test]
 fn a_tab_between_latin_words_in_a_persian_row_reads_right_to_left() {
     // «سلام a<tab>b»: the tab takes the paragraph's level (UAX #9 L1), so
-    // left to right: b, the tab, a, a space, «سلام».
+    // left to right: b, the tab, a, a space, «سلام» (DirectWrite with Segoe
+    // UI at 16px, its x positions).
     let text = "\u{633}\u{644}\u{627}\u{645} a\tb";
     let line = line_of(
         text,
-        90.,
+        73.406_25,
         &[
             (11, 0.),
-            (10, 10.),
-            (9, 30.),
-            (8, 40.),
-            (6, 50.),
-            (4, 60.),
-            (2, 70.),
-            (0, 80.),
+            (10, 9.406_25),
+            (9, 28.820_313),
+            (8, 36.960_938),
+            (6, 41.343_75),
+            (4, 50.695_313),
+            (2, 56.039_063),
+            (0, 60.046_875),
         ],
         &[],
     );
     let row = drag_rows(&line).remove(0);
     // Its right half, beside "a", is before it; its left half, beside "b",
     // after it.
-    assert_eq!(row.hit(px(28.)).0, 10);
+    assert_eq!(row.hit(px(27.)).0, 10);
     assert_eq!(row.hit(px(12.)).0, 11);
 }
 
