@@ -92,18 +92,23 @@ prints Persian test strings, which the console's code page cannot.
   every character boundary, computed from the glyphs and the text, back
   `ShapedLine::{index_for_x, closest_index_for_x, x_for_index}`, the new
   `ShapedLine::x_ranges_for_range` (one x range per visual run, to paint a
-  selection; between two x positions where runs meet it takes the
-  boundaries one character apart, as hit testing does, so selecting a Latin
-  word in a Persian line no longer takes in the spaces on either side) and `WrappedLine::{index_for_position, closest_index_for_position,
-  position_for_index, x_ranges_for_range}`. They shadow the `LineLayout` and
-  `WrappedLineLayout` methods of the same names, which a `ShapedLine` or
-  `WrappedLine` reaches through `Deref`, so upstream's call sites get them
-  without a change. A bare `LineLayout` has no text and keeps upstream's
-  glyph walk. Text without right-to-left characters answers exactly as
-  upstream does. Where runs meet and several boundaries share an x, the
-  character between two x positions is taken from the pair of boundaries one
-  character apart (#57239 took the first of each, which can be a run's other
-  end).
+  selection, so selecting a Latin word in a Persian line no longer takes in
+  the spaces on either side) and `WrappedLine::{index_for_position,
+  closest_index_for_position, position_for_index, x_ranges_for_range}`.
+  They shadow the `LineLayout` and `WrappedLineLayout` methods of the same
+  names, which a `ShapedLine` or `WrappedLine` reaches through `Deref`, so
+  upstream's call sites get them without a change. A bare `LineLayout` has
+  no text and keeps upstream's glyph walk. Text without right-to-left
+  characters answers exactly as upstream does. The character under an x,
+  and the x a character covers, are its glyph cluster's: from its glyph's x
+  to the next glyph's on its right (`bisim::bidi::cells`), a glyph that
+  draws nothing (a zero width non-joiner) giving way to the glyph beside it
+  at the same x. #57239 took the character between two boundaries' x
+  positions instead (and this branch after it the pair of boundaries one
+  character apart), which goes wrong where runs meet: both digits of «25»
+  in a Persian sentence have the number's start and end on their outer
+  edges, so a click on the "5" took the "2", and the "5" alone painted no
+  highlight.
 - **Caret stops kept per line** (`bisim::line_notes`): computed the first time
   a line is asked, and kept beside the line's `Arc` (keyed by its address with
   a `Weak` to it, so no other line can take the address while the note lives),
@@ -1932,7 +1937,9 @@ builds a `KeystrokeEvent` itself fills them.
   (`tests/anchored.rs`), and a background reaching the end of a row aligned
   right, centered, or the last row of a wrapped line, painted where the row
   is, and a background alone not beginning a font run
-  (`tests/decorations.rs`). Most of the caret and split tests are #57239's and
+  (`tests/decorations.rs`), and the character under an x being the glyph
+  covering it: two digits in right-to-left text, a glyph drawing nothing
+  at a letter's x (`tests/bidi.rs`). Most of the caret and split tests are #57239's and
   #57240's, adapted. Note that `cargo test -p gpui --lib` without
   `--features test-support` does not compile on gpui-fast itself
   (`scene.rs` tests use `HitboxId::placeholder`, which is behind that
@@ -1945,7 +1952,9 @@ builds a `KeystrokeEvent` itself fills them.
   every width, the caret inside them, a number after an isolate, tabs in a
   Persian line, a word moved by a tab keeping its spacing with a ZWNJ, a
   background behind any part of a mixed Persian line leaving every glyph
-  as it was), and
+  as it was, the character under a point and a character's range being
+  its glyph's for the ZWNJ in «کانال‌های» and the digits of «25» in a
+  Persian sentence), and
   `bisim::app_fonts::tests` (Persian in an app-loaded font after a Latin one,
   a family named in `Font::fallbacks` first; they read
   `C:\Windows\Fonts\tahoma.ttf` and the repository's IBM Plex Sans).

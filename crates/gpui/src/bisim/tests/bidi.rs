@@ -183,6 +183,72 @@ fn test_bidi_index_positions_for_arabic_and_persian_zwnj_lines() {
     }
 }
 
+/// A glyph that draws nothing (a zero width non-joiner) at the x of the
+/// letter beside it, stored after that letter: the letter still takes its
+/// span.
+#[test]
+fn test_a_glyph_drawing_nothing_does_not_take_the_letter_beside_it() {
+    // "אב", a zero width non-joiner, "ג"; right to left: ג, then the
+    // non-joiner and ב at one x, then א.
+    let text = "\u{5d0}\u{5d1}\u{200c}\u{5d2}";
+    let (bet, zwnj, gimel) = (2, 4, 7);
+    let line = shaped_line(
+        text,
+        30.,
+        vec![
+            glyph_at(0., gimel),
+            glyph_at(10., bet),
+            glyph_at(10., zwnj),
+            glyph_at(20., 0),
+        ],
+    );
+    assert_eq!(line.index_for_x(px(15.)), Some(bet));
+    assert_eq!(
+        line.x_ranges_for_range(bet..zwnj).as_slice(),
+        [px(10.)..px(20.)]
+    );
+}
+
+/// A two-digit number inside right-to-left text: its digits' outer edges
+/// each hold two boundaries (the number's start and end), and the digit
+/// under a point is the one whose glyph covers it, not the pair of
+/// boundaries one character apart, which named the "2" under the "5".
+#[test]
+fn test_two_digits_inside_right_to_left_text_are_told_apart() {
+    // "אב 25 גד", right to left: ד ג, a space, 2 5, a space, ב א.
+    let text = "\u{5d0}\u{5d1} 25 \u{5d2}\u{5d3}";
+    let (two, five) = (text.find('2').unwrap(), text.find('5').unwrap());
+    let line = shaped_line(
+        text,
+        80.,
+        vec![
+            glyph_at(0., text.find('\u{5d3}').unwrap()),
+            glyph_at(10., text.find('\u{5d2}').unwrap()),
+            glyph_at(20., five + 1),
+            glyph_at(30., two),
+            glyph_at(40., five),
+            glyph_at(50., two - 1),
+            glyph_at(60., text.find('\u{5d1}').unwrap()),
+            glyph_at(70., 0),
+        ],
+    );
+    assert_eq!(line.index_for_x(px(35.)), Some(two));
+    assert_eq!(line.index_for_x(px(45.)), Some(five));
+    assert_eq!(line.index_for_x(px(49.)), Some(five));
+    assert_eq!(
+        line.x_ranges_for_range(five..five + 1).as_slice(),
+        [px(40.)..px(50.)]
+    );
+    assert_eq!(
+        line.x_ranges_for_range(two..two + 1).as_slice(),
+        [px(30.)..px(40.)]
+    );
+    assert_eq!(
+        line.x_ranges_for_range(two..five + 1).as_slice(),
+        [px(30.)..px(50.)]
+    );
+}
+
 #[test]
 fn test_bidi_index_positions_for_mixed_ltr_and_hebrew_line() {
     let text = "abc אבג def";

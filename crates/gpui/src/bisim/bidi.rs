@@ -284,6 +284,50 @@ pub(crate) struct CaretStops {
     pub(crate) by_index: Vec<IndexPosition>,
     /// Sorted by visual x position.
     pub(crate) by_x: Vec<IndexPosition>,
+    /// The row's glyph clusters left to right: the x span each covers and
+    /// the byte its characters start at.
+    pub(crate) cells: Vec<(Range<Pixels>, usize)>,
+}
+
+/// Whether the character at byte `index` of `text` draws anything: not a
+/// bidi mark, an isolate's or embedding's mark, a zero width joiner or
+/// space. A glyph DirectWrite gives one takes no room.
+pub(crate) fn draws(text: &str, index: usize) -> bool {
+    !text
+        .get(index..)
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| {
+            matches!(
+                c,
+                '\u{200b}'..='\u{200f}'
+                    | '\u{202a}'..='\u{202e}'
+                    | '\u{2060}'..='\u{2069}'
+                    | '\u{feff}'
+            )
+        })
+}
+
+/// The glyph clusters of `glyphs`, a row of `text` ending at `end`, left to
+/// right: the x span each covers (to the next one's left edge) and the byte
+/// index its glyphs draw from. A cluster drawn with several glyphs is one
+/// span. A glyph that draws nothing (a zero width non-joiner) shares its x
+/// with the glyph beside it and goes first, so the glyph that shows takes
+/// the span.
+fn cells(text: &str, glyphs: &[&ShapedGlyph], end: Pixels) -> Vec<(Range<Pixels>, usize)> {
+    let mut sorted = glyphs.to_vec();
+    sorted.sort_by(|a, b| {
+        by_x(&a.position.x, &b.position.x)
+            .then_with(|| draws(text, a.index).cmp(&draws(text, b.index)))
+    });
+    let mut cells = Vec::<(Range<Pixels>, usize)>::with_capacity(sorted.len());
+    for (ix, glyph) in sorted.iter().enumerate() {
+        let right = sorted.get(ix + 1).map_or(end, |next| next.position.x);
+        match cells.last_mut() {
+            Some((x, index)) if *index == glyph.index => x.end = right,
+            _ => cells.push((glyph.position.x..right, glyph.index)),
+        }
+    }
+    cells
 }
 
 /// A row of a line: its glyphs in storage order (from `glyphs.start` to
@@ -397,7 +441,7 @@ fn row_stops(
 }
 
 impl CaretStops {
-    fn from_unsorted(mut by_index: Vec<IndexPosition>) -> Self {
+    fn from_unsorted(mut by_index: Vec<IndexPosition>, cells: Vec<(Range<Pixels>, usize)>) -> Self {
         by_index.sort_by(|a, b| a.index.cmp(&b.index).then_with(|| by_x(&a.x, &b.x)));
         by_index.dedup_by(|a, b| a.index == b.index && a.x == b.x);
         let mut by_x_positions = by_index.clone();
@@ -405,6 +449,7 @@ impl CaretStops {
         Self {
             by_index,
             by_x: by_x_positions,
+            cells,
         }
     }
 
@@ -437,7 +482,10 @@ impl CaretStops {
             Pixels::ZERO..layout.width,
             &mut stops,
         );
-        Some(Self::from_unsorted(stops))
+        Some(Self::from_unsorted(
+            stops,
+            cells(text, &glyphs, layout.width),
+        ))
     }
 
     /// The caret stops of each row of `rows`, of a line with base `base`.
@@ -464,7 +512,7 @@ impl CaretStops {
                     row.x.clone(),
                     &mut stops,
                 );
-                Self::from_unsorted(stops)
+                Self::from_unsorted(stops, cells(text, &glyphs[row.glyphs.clone()], row.x.end))
             })
             .collect()
     }
@@ -479,34 +527,23 @@ impl CaretStops {
         if let Some(group) = exact_visual_group(positions, x) {
             return Some(preferred_index_for_visual_group(positions, group));
         }
-        let first = positions.first()?;
-        let (left_x, right_ix) = if x < first.x {
-            (
-                first.x,
-                positions.partition_point(|position| position.x <= first.x),
-            )
-        } else {
-            let right_ix = positions.partition_point(|position| position.x <= x);
-            (positions[right_ix - 1].x, right_ix)
+        // The character under `x` is the cluster whose glyphs cover it.
+        // Pairing the boundaries on either side of `x` (as #57239 did, and
+        // this after it, taking the pair one character apart) can name its
+        // neighbour where runs meet: in a two-digit number inside Persian
+        // text both digits' outer edges hold the same two boundaries, and
+        // the "5" of "25" was taken for the "2".
+        let Some((first, first_index)) = self.cells.first() else {
+            return positions.first().map(|position| position.index);
         };
-        let Some(right) = positions.get(right_ix) else {
-            return positions.last().map(|position| position.index);
-        };
-        let right_x = right.x;
-        // The character between two x positions is the one whose boundaries
-        // stand there. Where runs meet, several boundaries share an x; of
-        // those, the pair one character apart bounds it (#57239 took the
-        // first boundary of each, which can be a run's other end).
-        let at = |x: Pixels| {
-            positions
-                .iter()
-                .filter(move |position| position.x == x)
-                .map(|position| position.index)
-        };
-        at(left_x)
-            .flat_map(|left| at(right_x).map(move |right| (left, right)))
-            .min_by_key(|(left, right)| (left.abs_diff(*right), (*left).min(*right)))
-            .map(|(left, right)| left.min(right))
+        if x < first.start {
+            return Some(*first_index);
+        }
+        let at = self
+            .cells
+            .partition_point(|(cell, _)| cell.start <= x)
+            .saturating_sub(1);
+        Some(self.cells[at].1)
     }
 
     /// The character boundary closest to `x`, as
@@ -575,39 +612,42 @@ impl CaretStops {
         }
     }
 
+    /// The row's clusters left to right, each with the characters it draws:
+    /// from its byte to the next cluster's, the last to the row's last
+    /// boundary.
+    fn cell_spans(&self) -> impl Iterator<Item = (Range<Pixels>, Range<usize>)> + '_ {
+        let mut starts = self
+            .cells
+            .iter()
+            .map(|(_, index)| *index)
+            .collect::<Vec<_>>();
+        starts.sort_unstable();
+        starts.dedup();
+        let last = self.by_index.last().map_or(0, |stop| stop.index);
+        self.cells.iter().map(move |(x, index)| {
+            let end = starts
+                .get(starts.partition_point(|start| start <= index))
+                .copied()
+                .unwrap_or(last)
+                .max(*index);
+            (x.clone(), *index..end)
+        })
+    }
+
     /// The visual x ranges a logical byte range covers, left to right.
     pub(crate) fn x_ranges_for_range(&self, range: Range<usize>) -> SmallVec<[Range<Pixels>; 2]> {
         let mut ranges = SmallVec::new();
         if range.start >= range.end {
             return ranges;
         }
-        // The stops at each x, left to right. Where runs meet, several
-        // boundaries share an x: the character between two x positions is
-        // bounded by the pair one character apart, as in `index_for_x`
-        // (pairing any two took in the space beside a word of the other
-        // direction).
-        let mut groups = SmallVec::<[&[IndexPosition]; 32]>::new();
-        let mut rest = self.by_x.as_slice();
-        while let Some(first) = rest.first() {
-            let len = rest.iter().take_while(|stop| stop.x == first.x).count();
-            groups.push(&rest[..len]);
-            rest = &rest[len..];
-        }
-        for adjacent in groups.windows(2) {
-            let (left, right) = (adjacent[0], adjacent[1]);
-            let Some((start, end)) = left
-                .iter()
-                .flat_map(|a| {
-                    right
-                        .iter()
-                        .map(move |b| (a.index.min(b.index), a.index.max(b.index)))
-                })
-                .min_by_key(|(start, end)| (end - start, *start))
-            else {
-                continue;
-            };
-            if start < range.end && range.start < end {
-                push_x_range(&mut ranges, left[0].x, right[0].x);
+        // Each cluster with a character in the range, where its glyphs show.
+        // A space beside a word of the other direction is a cluster of its
+        // own, so selecting the word leaves it out. Pairing the boundaries
+        // at each x instead (as `index_for_x` did) left a two-digit number's
+        // second digit out of a selection and painted its first twice.
+        for (x, logical) in self.cell_spans() {
+            if logical.start < range.end && range.start < logical.end {
+                push_x_range(&mut ranges, x.start, x.end);
             }
         }
         ranges

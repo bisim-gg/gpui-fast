@@ -492,4 +492,54 @@ mod tests {
         }
         Ok(())
     }
+
+    /// The character under a point is the one whose glyph covers it, and a
+    /// character's range is its glyph's width, on real glyphs: the zero
+    /// width non-joiner in «کانال‌های» has a glyph at the x of the «ل» beside
+    /// it, and both digits of a number in Persian text have the same two run
+    /// boundaries on their outer edges (the "5" of «25» was taken for the
+    /// "2", and highlighting the "5" painted nothing).
+    #[test]
+    fn the_character_under_a_point_is_the_glyph_that_covers_it() -> Result<()> {
+        let (_, text_system) = text_systems()?;
+        let text = "کانال\u{200c}های 25 تا";
+        let line = shape(&text_system, text);
+        let glyphs = line
+            .runs
+            .iter()
+            .flat_map(|run| &run.glyphs)
+            .collect::<Vec<_>>();
+        // A glyph's span: from its x to the next x on its right.
+        let span = |index: usize| {
+            let x = glyphs
+                .iter()
+                .find(|glyph| glyph.index == index)
+                .unwrap()
+                .position
+                .x;
+            let right = glyphs
+                .iter()
+                .map(|glyph| glyph.position.x)
+                .filter(|other| *other > x)
+                .fold(line.width, |a, b| a.min(b));
+            x..right
+        };
+        let lam = text.find('ل').unwrap();
+        let (two, five) = (text.find('2').unwrap(), text.find('5').unwrap());
+        for (index, len) in [(lam, 2), (two, 1), (five, 1)] {
+            let shown = &text[index..index + len];
+            let x = span(index);
+            assert_eq!(
+                line.index_for_x((x.start + x.end) / 2.),
+                Some(index),
+                "under the middle of {shown:?}"
+            );
+            assert_eq!(
+                line.x_ranges_for_range(index..index + len).as_slice(),
+                [x.clone()],
+                "the range of {shown:?}"
+            );
+        }
+        Ok(())
+    }
 }
