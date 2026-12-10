@@ -559,6 +559,7 @@ fn with_glass() -> Scene {
         refraction: 0.,
         refraction_width: px(0.),
         rim: 0.,
+        backdrop_area: false,
     };
     let [capture, composite] = gpui::glass_sprites(
         &glass,

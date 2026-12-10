@@ -370,6 +370,7 @@ impl GlassChat {
                 refraction: 0.,
                 refraction_width: px(0.),
                 rim: 0.,
+                backdrop_area: false,
             };
         }
         Glass {
@@ -380,6 +381,7 @@ impl GlassChat {
             refraction,
             refraction_width: px(width),
             rim,
+            backdrop_area: false,
         }
     }
 

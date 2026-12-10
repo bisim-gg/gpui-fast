@@ -75,6 +75,7 @@ fn glass_sprites_carry_the_material_to_the_renderer() {
         refraction: 0.4,
         refraction_width: px(10.),
         rim: 0.6,
+        backdrop_area: false,
     };
     let bounds = crate::Bounds {
         origin: point(ScaledPixels(30.), ScaledPixels(40.)),
@@ -221,7 +222,10 @@ fn an_element_reads_its_backdrop_before_its_shadow_and_draws_it_under_its_backgr
     assert_eq!(composite.opacity, 1.);
     // Rounded as the element is, in device pixels.
     let scale = composite.bounds.size.width.0 / 200.;
-    assert_eq!(composite.corner_radii, Corners::all(ScaledPixels(12. * scale)));
+    assert_eq!(
+        composite.corner_radii,
+        Corners::all(ScaledPixels(12. * scale))
+    );
 }
 
 #[test]
@@ -356,4 +360,68 @@ fn glass_inside_a_scroll_layer_keeps_the_container_off_its_layer() {
         glass[2..].iter().all(|d| *d == Some(Decision::Bypass)),
         "{glass:?}"
     );
+}
+
+/// An app's window: a lime title bar 32 tall, its content under it marked
+/// as the glass's backdrop area, a glass header at the content's top, and a
+/// popup of glass reaching over the title bar.
+struct Framed;
+
+impl Render for Framed {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(0x202020))
+            .child(div().flex_none().h(px(32.)).bg(rgb(0xc6f432)))
+            .child(
+                div().flex_1().relative().glass_backdrop_area().child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w(px(300.))
+                        .h(px(48.))
+                        .backdrop_blur(px(18.)),
+                ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(10.))
+                    .left(px(320.))
+                    .w(px(100.))
+                    .h(px(60.))
+                    .backdrop_blur(px(18.)),
+            )
+    }
+}
+
+#[test]
+fn a_glass_inside_the_backdrop_area_reads_nothing_past_it() {
+    let mut cx = TestAppContext::single();
+    let window = cx.add_window(|_, _| Framed);
+    let (captures, scale) = cx
+        .update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let (captures, _) = sprites_of(&window.rendered_frame.scene);
+            (captures, window.scale_factor())
+        })
+        .unwrap();
+    let regions = captures
+        .iter()
+        .map(|sprite| match glass_pass(sprite) {
+            Some(GlassPass::Capture { region, .. }) => region,
+            other => panic!("not a capture: {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(regions.len(), 2);
+    let content_top = 32. * scale;
+    // The header's reach (three sigmas, 54 px) stops at the content's top:
+    // nothing of the title bar is read.
+    assert_eq!(regions[0].origin.y.0, content_top);
+    assert!(regions[0].bottom().0 > (32. + 48.) * scale);
+    // The popup over the title bar reads it, and above it, as before.
+    assert!(regions[1].origin.y.0 < 10. * scale);
 }

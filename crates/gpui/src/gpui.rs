@@ -127,7 +127,8 @@ pub use bisim::direction::{LayoutDirection, TextStart};
 pub use bisim::glass::{Glass, GlassRefinement, GlassStyled};
 #[doc(hidden)]
 pub use bisim::glass::{
-    GLASS_TEXTURE_BASE, GlassComposite, GlassPass, glass_pass, glass_sprites, is_glass_texture,
+    GLASS_TEXTURE_BASE, GlassComposite, GlassPass, glass_pass, glass_sprites, glass_sprites_in,
+    is_glass_texture,
 };
 pub use bisim::keys as bisim_keys;
 pub use bisim::monitor as bisim_monitor;
