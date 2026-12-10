@@ -130,6 +130,7 @@ pub use bisim::glass::{
 };
 pub use bisim::keys as bisim_keys;
 pub use bisim::monitor as bisim_monitor;
+pub use bisim::pointer as bisim_pointer;
 #[doc(hidden)]
 pub use bisim::run_size::sized_face as bisim_sized_face;
 pub use bisim::text_direction::TextDirection;

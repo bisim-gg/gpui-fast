@@ -3916,6 +3916,7 @@ pub(crate) fn register_tooltip_mouse_handlers(
 ) {
     let current_view = window.current_view();
     let show_delay = show_delay.unwrap_or(DEFAULT_TOOLTIP_SHOW_DELAY);
+    crate::bisim::tooltip::end_on_exit(active_tooltip, window);
 
     window.on_mouse_event({
         let active_tooltip = active_tooltip.clone();

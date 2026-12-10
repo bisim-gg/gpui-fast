@@ -4,8 +4,9 @@
 //! stands (`tooltip`) and the smooth wheel (`smooth_scroll`), which glides
 //! on Bisim Glide (`glide`), sampled when each frame will be on screen
 //! (`frame_clock`), the performance monitor's core (`monitor`, exported as
-//! `gpui::bisim_monitor`), and what a keystroke event tells of its key press
-//! (`keys`, exported as `gpui::bisim_keys`).
+//! `gpui::bisim_monitor`), what a keystroke event tells of its key press
+//! (`keys`, exported as `gpui::bisim_keys`), and the pointer leaving a
+//! window (`pointer`, exported as `gpui::bisim_pointer`).
 //!
 //! gpui-fast is a fork of Zed's GPUI that keeps merging upstream; Bisim's
 //! fork keeps merging gpui-fast the same way. So this module follows
@@ -25,6 +26,7 @@ pub mod keys;
 pub(crate) mod letter_spacing;
 pub(crate) mod line_notes;
 pub mod monitor;
+pub mod pointer;
 pub(crate) mod reorder;
 pub(crate) mod run_size;
 pub(crate) mod smooth_scroll;

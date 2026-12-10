@@ -8,8 +8,10 @@
 //! performance monitor is on, each frame is timed on the GPU by kind of work
 //! and the renderer's GPU memory counted (`monitor`). A key-down names its
 //! physical key where its keystroke does not tell it apart, the number
-//! pad's keys among them (`keys`, for `gpui::bisim_keys`). Letter spacing
-//! is checked against DirectWrite (`letter_spacing`, tests only).
+//! pad's keys among them (`keys`, for `gpui::bisim_keys`). The pointer
+//! leaving a window is sent as `MouseExited` (`pointer`, for
+//! `gpui::bisim_pointer`). Letter spacing is checked against DirectWrite
+//! (`letter_spacing`, tests only).
 //! Everything Bisim changes in gpui-fast is listed in `docs/bisim.md`.
 
 pub(crate) mod app_fonts;
@@ -18,6 +20,7 @@ pub(crate) mod keys;
 #[cfg(test)]
 mod letter_spacing;
 pub(crate) mod monitor;
+pub(crate) mod pointer;
 pub(crate) mod run_size;
 pub(crate) mod shape;
 pub(crate) mod wheel_settings;

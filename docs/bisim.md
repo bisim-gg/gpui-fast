@@ -1,4 +1,4 @@
-# Bisim's changes: right-to-left text, layout and fonts, run sizes, letter spacing, glass, the smooth wheel, the performance monitor, and keystroke details
+# Bisim's changes: right-to-left text, layout and fonts, run sizes, letter spacing, glass, the smooth wheel, the performance monitor, keystroke details, and the pointer leaving a window
 
 Bisim (بی‌سیم) is a chat app whose first language is Persian. Its fork of
 gpui-fast adds what GPUI lacks for that: bidirectional text (Unicode UAX #9)
@@ -16,7 +16,10 @@ performance monitor an app shows in a window of its own, what each
 window's frames and each part of the app cost; see
 [Performance monitor](#performance-monitor); and what a keystroke event
 tells of the key press behind it, for an app that records shortcuts as a
-browser does; see [Keystroke details](#keystroke-details). It follows
+browser does; see [Keystroke details](#keystroke-details); and the pointer
+leaving a window on Windows, which ends hover and tooltips there as it does
+on the other platforms; see
+[The pointer leaving a window](#the-pointer-leaving-a-window). It follows
 gpui-fast's own rule for `fast/` (`docs/upstream-sync.md`): Bisim's code
 lives in `crates/<crate>/src/bisim/`, one file per topic, and files we
 share with upstream only call into it, naming it by its full path
@@ -378,6 +381,10 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
   keys, with `with_physical_key` for platform crates, and
   `set_lock_key_downs` (off by default) with `lock_key_downs`, for platform
   crates. See [Keystroke details](#keystroke-details).
+- The module `gpui::bisim_pointer` (`bisim::pointer`, 2026-12-10):
+  `set_posted_input` (off by default) and, hidden from the docs, for
+  platform crates, `posted_input`. See
+  [The pointer leaving a window](#the-pointer-leaving-a-window).
 
 `LineLayout`, `ShapedRun` and `ShapedGlyph` keep upstream's fields: GPUI Kit
 builds them with exhaustive struct literals (`tab_stops.rs`, `inline.rs`), so
@@ -449,15 +456,19 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/window.rs`, keystroke details | `dispatch_key_event` reads the key press's details once (`bisim::keys::KeyFacts::of`, a `bisim_key` local) and hands them on: a `bisim_key` parameter of `dispatch_keystroke_interceptors`, `dispatch_keystroke_observers` and `finish_dispatch_key_event`, and three field lines in each `KeystrokeEvent` literal; `replay_pending_input` hands on `KeyFacts::default()` | interceptors and observers get the key-down's held flag and preference, and the physical key its platform named |
 | `crates/gpui/src/gpui.rs`, keystroke details | `pub use bisim::keys as bisim_keys;` | public API |
 | `crates/gpui_windows/src/events.rs`, keystroke details | `handle_keydown_msg` dispatches inside `gpui::bisim_keys::with_physical_key`, the key named by `bisim::keys::physical_key` (two lines in place of one); a key with no key-down returns `bisim::keys::lock_key_down` in place of `Some(1)`, and one line after the dispatch takes `bisim::keys::caps_lock_down` | the number pad's keys named on Windows; key-downs for Caps Lock, Print Screen and Pause for an app that asks |
+| `crates/gpui/src/elements/div.rs`, the pointer leaving | `register_tooltip_mouse_handlers` registers `bisim::tooltip::end_on_exit` (one line) | a tooltip, shown or waiting to show, ends as the pointer leaves the window |
+| `crates/gpui/src/gpui.rs`, the pointer leaving | `pub use bisim::pointer as bisim_pointer;` | public API |
+| `crates/gpui_windows/src/events.rs`, the pointer leaving | `WM_MOUSELEAVE` and `WM_NCMOUSELEAVE` hand upstream's answer to `bisim::pointer::leave`; `start_tracking_mouse` asks `bisim::pointer::tracking` for its flags | `MouseExited` when the real cursor is off the window; no tracking of the real cursor while the pointer is posted |
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
 
 New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
 `direction.rs`, `frame_clock.rs`, `glass.rs`, `glide.rs`, `keys.rs`, `letter_spacing.rs`,
-`line_notes.rs`, `monitor.rs`, `reorder.rs`, `run_size.rs`, `smooth_scroll.rs`, `text_direction.rs`,
-`text_hit.rs`, `tooltip.rs`, `tests/`),
+`line_notes.rs`, `monitor.rs`, `pointer.rs`, `reorder.rs`, `run_size.rs`, `smooth_scroll.rs`,
+`text_direction.rs`, `text_hit.rs`, `tooltip.rs`, `tests/`),
 `crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `glass/mod.rs`,
 `glass/glass.hlsl`, `glass/tests.rs`, `keys.rs`, `letter_spacing.rs` (tests only),
-`monitor.rs`, `monitor/tests.rs`, `run_size.rs`, `shape.rs`, `wheel_settings.rs`),
+`monitor.rs`, `monitor/tests.rs`, `pointer.rs`, `run_size.rs`, `shape.rs`,
+`wheel_settings.rs`),
 `crates/gpui/examples/bisim_rtl.rs`, `crates/gpui/examples/bisim_glass.rs`,
 `crates/gpui/examples/bisim_run_size.rs` and this page. No crate was added
 for glass, run sizes or letter spacing, nor for the frame clock: gpui's `windows`
@@ -1951,6 +1962,55 @@ has all three at their defaults. Nothing else changes: keystrokes, key
 events and their dispatch are as they were, so an app that reads none of
 the three and does not ask for the lock keys behaves as before; code that
 builds a `KeystrokeEvent` itself fills them.
+
+## The pointer leaving a window
+
+(2026-12-10.) Windows tells a window the pointer left with `WM_MOUSELEAVE`
+(its client area) or `WM_NCMOUSELEAVE` (its non-client area, a title bar
+among it), once `TrackMouseEvent` asked for it. Upstream's `gpui_windows`
+then only marked the window not hovered and sent no `MouseExited`, which
+macOS, X11 and Wayland send: the frame was still hit tested at the last
+point the pointer was seen, so the element lit there under the pointer (a
+row, a button) stayed lit, and its tooltip stayed up, until the pointer came
+back. In Bisim's app every tooltip did.
+
+- **`MouseExited` on Windows** (`gpui_windows::bisim::pointer::leave`):
+  after upstream's handling of either leave, a `MouseExited` goes to the
+  window when the real cursor is off it (`GetCursorPos`, then
+  `WindowFromPoint` and its root window): a leave that Windows sends as the
+  pointer moves between the client area and the title bar, or onto a child
+  window, keeps the cursor on the window and sends none, and the move that
+  follows hit tests where the pointer is. Its position is the real cursor's
+  in the window's pixels (outside it), its button the one held. The point
+  the last move named is set to it, so the pointer coming back in where it
+  went out is not dropped as a repaint's move (`handle_mouse_move_msg`
+  drops a move to the last point).
+- **A tooltip ends with it** (`bisim::tooltip::end_on_exit`): upstream ends
+  a tooltip only on a mouse move off its element, and checks a shown one at
+  paint against the last point the pointer was seen, which `MouseExited`
+  leaves as it was, so even with the event a tooltip stayed up, and one
+  still waiting for its delay showed after the pointer had gone. Each
+  tooltip's handlers now clear it on `MouseExited`, shown, waiting to show
+  or waiting to hide, on every platform. Hover styles and `on_hover`
+  already ended on it (`fast::pointer`, `Interactivity`).
+- **A posted pointer** (`gpui::bisim_pointer::set_posted_input(true)`,
+  process-wide, off by default): a test driver that works a window kept off
+  the screen with posted messages has a pointer the real cursor never
+  follows, and Windows answers each posted move with a leave of its own at
+  once, the real cursor being elsewhere, so every hover would end as it
+  began. Under the switch `start_tracking_mouse` asks `TrackMouseEvent` for
+  a query alone (`TME_QUERY`, which arms nothing), so the only leave is one
+  the driver posts, and it ends in a `MouseExited` as it is. Only Windows
+  reads it. Bisim's app turns it on in a test run (`BISIM_TEST_OFFSCREEN`).
+
+Tests: `cargo test -p gpui --features test-support --lib
+bisim::tests::tooltip` (a shown tooltip and the hover under it end as the
+pointer leaves and come back as it returns where it went out; a tooltip
+waiting to show never shows once it left; both fail without
+`end_on_exit`), `cargo test -p gpui_windows --lib bisim::pointer` (which
+leave is the pointer leaving; a posted pointer arms no tracking). The real
+cursor leaving a window on the screen was not tried: the leave was seen in
+Bisim's app with posted messages (its README).
 
 ## Tests
 
