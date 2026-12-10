@@ -7,7 +7,11 @@
 //! names (the next tile of a rail, the edge of a toolbar), and the pointer's
 //! own arrow covers its first letters.
 
-use crate::{App, Bounds, Global, Pixels, Point, Size, point, px};
+use crate::{
+    ActiveTooltip, App, Bounds, DispatchPhase, Global, MouseExitEvent, Pixels, Point, Size, Window,
+    clear_active_tooltip, point, px,
+};
+use std::{cell::RefCell, rc::Rc};
 
 /// Where tooltips stand in an app, set as a global:
 /// `cx.set_global(TooltipPlacement::AbovePointer)`.
@@ -59,4 +63,19 @@ pub(crate) fn above(mouse: Point<Pixels>, size: Size<Pixels>, viewport: Size<Pix
         (mouse.y + BELOW).min(lowest)
     };
     Bounds::new(point(x, y), size)
+}
+
+/// Ends `active_tooltip`, shown or still waiting to show, as the pointer
+/// leaves the window (`MouseExited`). Upstream ends a tooltip only on a mouse
+/// move off its element, and at paint checks it against the last point the
+/// pointer was seen, which a `MouseExited` leaves where it was: a tooltip
+/// stayed up after the pointer had left the window, and one waiting to show
+/// showed after it had (`bisim::pointer`).
+pub(crate) fn end_on_exit(active_tooltip: &Rc<RefCell<Option<ActiveTooltip>>>, window: &mut Window) {
+    let active_tooltip = active_tooltip.clone();
+    window.on_mouse_event(move |_: &MouseExitEvent, phase, window, _| {
+        if phase == DispatchPhase::Bubble {
+            clear_active_tooltip(&active_tooltip, window);
+        }
+    });
 }

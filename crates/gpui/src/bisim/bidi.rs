@@ -161,11 +161,12 @@ pub(crate) fn shape_line(
         _ => crate::fast::text::shape_line(cache, shaped_text, font_size, runs),
     };
     if crate::bisim::reorder::needs_uax9_order(text, base) {
-        return crate::bisim::reorder::in_uax9_order(layout, text, base);
-    }
-    if embedding.is_some() || has_bidi(text) {
+        layout = crate::bisim::reorder::in_uax9_order(layout, text, base);
+    } else if embedding.is_some() || has_bidi(text) {
         in_visual_order(&mut layout);
     }
+    // A run's chip, once the line is in its final order.
+    crate::bisim::chips::lay_out(&mut layout, text, runs, cache.platform_text_system.as_ref());
     layout
 }
 
@@ -482,7 +483,15 @@ fn row_stops(
                     if boundary == visual_run.start {
                         run_right
                     } else if glyph_ix > 0 {
-                        by_index[glyph_ix - 1].1
+                        // The left edge of the cluster before it: its
+                        // leftmost glyph (a chip's padding, `bisim::chips`).
+                        let cluster = by_index[glyph_ix - 1].0;
+                        by_index[..glyph_ix]
+                            .iter()
+                            .rev()
+                            .take_while(|(index, _, _)| *index == cluster)
+                            .map(|(_, left, _)| *left)
+                            .fold(by_index[glyph_ix - 1].1, |a, b| if b < a { b } else { a })
                     } else {
                         run_left
                     }
@@ -1219,6 +1228,7 @@ pub(crate) fn wrap_logically_with(
         &is_cluster_start,
         wrap_width,
         max_lines,
+        Some(unwrapped.as_ref()),
     );
 
     // Each row's visual runs, laid out end to end.
@@ -1284,6 +1294,51 @@ pub(crate) fn wrap_logically_with(
     })
 }
 
+/// A bidi formatting character: an isolate (U+2066 to U+2069), an embedding
+/// or override (U+202A to U+202E), or a mark (U+200E, U+200F, U+061C).
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{2066}'..='\u{2069}' | '\u{202A}'..='\u{202E}' | '\u{200E}' | '\u{200F}' | '\u{061C}'
+    )
+}
+
+/// Gives back to `breaks` (sorted) the row break opportunities of `text`
+/// that stand before bidi formatting characters. A shaper gives those
+/// characters no glyph, so a break before one, as before the isolate a
+/// mention opens after a space (`with \u{2068}@Sara\u{2069}`), starts no
+/// cluster: upstream's wrap dropped it, as it drops a break inside a
+/// cluster, and the word before the isolate went to the next row with it,
+/// where the web breaks between them. One is given back where every
+/// character from it to the next character that `starts` a cluster is such
+/// a control; any other break that starts none stays dropped.
+pub(crate) fn breaks_before_controls(
+    text: &str,
+    starts: &dyn Fn(usize) -> bool,
+    breaks: &mut Vec<usize>,
+) {
+    if !text.contains(is_bidi_control) {
+        return;
+    }
+    let mut added = false;
+    for at in LineWrapper::break_indices(text) {
+        if at == 0 || at >= text.len() || starts(at) || breaks.contains(&at) {
+            continue;
+        }
+        let rest = &text[at..];
+        let controls = rest.find(|c| !is_bidi_control(c)).unwrap_or(rest.len());
+        let next = at + controls;
+        if controls > 0 && next < text.len() && starts(next) {
+            breaks.push(at);
+            added = true;
+        }
+    }
+    if added {
+        breaks.sort_unstable();
+        breaks.dedup();
+    }
+}
+
 /// Breaks `text` into rows no wider than `wrap_width` where it can, in
 /// logical order: at the line break opportunities that begin a cluster,
 /// spaces at a row's end hanging past it, and inside a word only when the
@@ -1294,10 +1349,15 @@ fn logical_rows(
     is_cluster_start: &[bool],
     wrap_width: Pixels,
     max_lines: Option<usize>,
+    chips: Option<&LineLayout>,
 ) -> Vec<Range<usize>> {
     let mut breaks = LineWrapper::break_indices(text)
         .filter(|index| *index > 0 && *index < text.len() && is_cluster_start[*index])
         .collect::<Vec<_>>();
+    breaks_before_controls(text, &|index| is_cluster_start[index], &mut breaks);
+    if let Some(layout) = chips {
+        crate::bisim::chips::keep_breaks(layout, &mut breaks);
+    }
     breaks.push(text.len());
     breaks.dedup();
 

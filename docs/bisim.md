@@ -1,4 +1,4 @@
-# Bisim's changes: right-to-left text, layout and fonts, run sizes, letter spacing, glass, the smooth wheel, the performance monitor, and keystroke details
+# Bisim's changes: right-to-left text, layout and fonts, run sizes, letter spacing, chips, glass, the smooth wheel, the performance monitor, keystroke details, and the pointer leaving a window
 
 Bisim (بی‌سیم) is a chat app whose first language is Persian. Its fork of
 gpui-fast adds what GPUI lacks for that: bidirectional text (Unicode UAX #9)
@@ -9,14 +9,18 @@ background showing what is painted behind it blurred, as iOS draws its
 controls ("Liquid Glass"); see [Glass](#glass); a text run in a size of
 its own, smaller inline code inside a line; see [Run sizes](#run-sizes);
 letter spacing, as the web's `tracking-*` draws a heading; see
-[Letter spacing](#letter-spacing);
+[Letter spacing](#letter-spacing); a text run drawn on a rounded, padded
+box, as the web draws a mention or inline code; see [Chips](#chips);
 a mouse wheel that glides, on Bisim's own motion model, Bisim Glide;
 see [Smooth wheel scrolling](#smooth-wheel-scrolling); and the core of a
 performance monitor an app shows in a window of its own, what each
 window's frames and each part of the app cost; see
 [Performance monitor](#performance-monitor); and what a keystroke event
 tells of the key press behind it, for an app that records shortcuts as a
-browser does; see [Keystroke details](#keystroke-details). It follows
+browser does; see [Keystroke details](#keystroke-details); and the pointer
+leaving a window on Windows, which ends hover and tooltips there as it does
+on the other platforms; see
+[The pointer leaving a window](#the-pointer-leaving-a-window). It follows
 gpui-fast's own rule for `fast/` (`docs/upstream-sync.md`): Bisim's code
 lives in `crates/<crate>/src/bisim/`, one file per topic, and files we
 share with upstream only call into it, naming it by its full path
@@ -131,6 +135,18 @@ prints Persian test strings, which the console's code page cannot.
   unwrapped layout with a wrap boundary at each row's first glyph, so
   painting, measuring and hit-testing row by row work unchanged. (#57239 kept
   upstream's visual wrapping; its test put byte 0 on the second row.)
+- **A break before an isolate** (`bisim::bidi::breaks_before_controls`,
+  ours, 2026-12-10): a shaper gives bidi formatting characters (isolates,
+  embeddings, marks) no glyph, and upstream's wrap keeps only the break
+  opportunities a glyph starts at, as a break inside a cluster must not
+  split it. The break before the isolate a name opens after a space
+  (`with \u{2068}@Sara\u{2069}`, as Bisim's app writes a mention or a time)
+  was dropped with them, so the word before the name went to the next row
+  with it, where the web breaks between them. Both wraps (upstream's
+  `compute_wrap_boundaries`, a hook, and the logical rows above) now keep a
+  break from which only such characters lead to the next glyph; any other
+  break a glyph does not start stays dropped. A text without one is not
+  looked at again.
 - **Decorations** (Zed PR #57240, closed unmerged upstream): underline,
   strikethrough, background and text color are looked up by each glyph's byte
   index instead of walking the decoration runs in glyph order. Bisim kept the
@@ -353,6 +369,9 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
 - `Font::letter_spacing(em)`: the font with its characters `em` ems further
   apart, as CSS draws `letter-spacing: <em>em`
   ([Letter spacing](#letter-spacing)).
+- `gpui::TextChip` and `Font::chip(chip)` (2026-12-10): the font's text
+  drawn on a box with rounded corners and padding, the padding at its sides
+  laid out ([Chips](#chips)).
 - `ShapedLine::x_ranges_for_range`, `ShapedLine::paragraph_direction`,
   `WrappedLine::x_ranges_for_range`, `WrappedLine::paragraph_direction` (the
   base a line was shaped with, forced or its own), and the bidi-aware shadows
@@ -378,6 +397,10 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
   keys, with `with_physical_key` for platform crates, and
   `set_lock_key_downs` (off by default) with `lock_key_downs`, for platform
   crates. See [Keystroke details](#keystroke-details).
+- The module `gpui::bisim_pointer` (`bisim::pointer`, 2026-12-10):
+  `set_posted_input` (off by default) and, hidden from the docs, for
+  platform crates, `posted_input`. See
+  [The pointer leaving a window](#the-pointer-leaving-a-window).
 
 `LineLayout`, `ShapedRun` and `ShapedGlyph` keep upstream's fields: GPUI Kit
 builds them with exhaustive struct literals (`tab_stops.rs`, `inline.rs`), so
@@ -397,6 +420,9 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 |---|---|---|
 | `crates/gpui_windows/src/direct_write.rs` | Zed PR #67281 verbatim: `DrawGlyphRun`, `StringIndexConverter`, `glyph_utf16_start_indices`, tests; `ClusterAnalyzer` removed | RTL runs were drawn reversed. Expect conflicts until upstream merges #67281, then take upstream's. |
 | `crates/gpui/src/text_system/line_layout.rs` | #67281's `LineLayout::split_at` partition; hooks: `layout_line` shapes through `bisim::bidi::shape_line`, `layout_wrapped_line` passes the result through `bisim::bidi::wrap_logically`, and both first hand a line with a forced direction to `bisim::bidi::forced_line` / `forced_wrapped`; `apply_force_width_to_layout` is `pub(crate)` | base direction, logical wrapping, forced direction |
+| `crates/gpui/src/text_system/line.rs`, chips | the three `has_background` early returns and `paint_line_background`'s also go on for a line holding a chip (`bisim::chips::in_layout`), and `paint_line_background` paints its chips first (`bisim::chips::paint`, two lines) | a chip's box, under a selection's background ([Chips](#chips)) |
+| `crates/gpui/src/text_system/line_layout.rs`, chips | `compute_wrap_boundaries` drops the break opportunities inside a chip kept whole (`bisim::chips::keep_breaks`, one line) | a mention and a time never cut ([Chips](#chips)) |
+| `crates/gpui/src/text_system/line_layout.rs`, a break before an isolate | `compute_wrap_boundaries` gives back the break opportunities before bidi formatting characters, which have no glyph (`bisim::bidi::breaks_before_controls`, two lines) | the word before a mention stays on its row, as the web breaks it |
 | `crates/gpui/src/text_system/line.rs` | #67281's test; `paint_line` and `paint_line_background` decorate by glyph index (#57240, an in-place rewrite of their decoration code); `ShapedLine::split_at` splits through `bisim::bidi::split_layout`; four one-line hooks resolve the alignment through `bisim::direction::line_align`, handing it the `App` for the `TextStart` global; `paint_line_background` ends the background still open after the last glyph at `bisim::decorations::last_row_end_x` (one call in place of upstream's six lines) | decorations and alignment; a background at the end of an aligned row is painted |
 | `crates/gpui/src/text_system.rs`, backgrounds | `shape_text` asks `bisim::decorations::splits_font_run` whether a new decoration run begins a font run, in place of `!decoration_changed` | a background alone does not split shaping |
 | `crates/gpui/src/style.rs` | `Style::direction`, `TextStyle::direction` and `TextStyle::text_direction`, with their defaults | direction, inherited through the text style |
@@ -449,15 +475,19 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/window.rs`, keystroke details | `dispatch_key_event` reads the key press's details once (`bisim::keys::KeyFacts::of`, a `bisim_key` local) and hands them on: a `bisim_key` parameter of `dispatch_keystroke_interceptors`, `dispatch_keystroke_observers` and `finish_dispatch_key_event`, and three field lines in each `KeystrokeEvent` literal; `replay_pending_input` hands on `KeyFacts::default()` | interceptors and observers get the key-down's held flag and preference, and the physical key its platform named |
 | `crates/gpui/src/gpui.rs`, keystroke details | `pub use bisim::keys as bisim_keys;` | public API |
 | `crates/gpui_windows/src/events.rs`, keystroke details | `handle_keydown_msg` dispatches inside `gpui::bisim_keys::with_physical_key`, the key named by `bisim::keys::physical_key` (two lines in place of one); a key with no key-down returns `bisim::keys::lock_key_down` in place of `Some(1)`, and one line after the dispatch takes `bisim::keys::caps_lock_down` | the number pad's keys named on Windows; key-downs for Caps Lock, Print Screen and Pause for an app that asks |
+| `crates/gpui/src/elements/div.rs`, the pointer leaving | `register_tooltip_mouse_handlers` registers `bisim::tooltip::end_on_exit` (one line) | a tooltip, shown or waiting to show, ends as the pointer leaves the window |
+| `crates/gpui/src/gpui.rs`, the pointer leaving | `pub use bisim::pointer as bisim_pointer;` | public API |
+| `crates/gpui_windows/src/events.rs`, the pointer leaving | `WM_MOUSELEAVE` and `WM_NCMOUSELEAVE` hand upstream's answer to `bisim::pointer::leave`; `start_tracking_mouse` asks `bisim::pointer::tracking` for its flags | `MouseExited` when the real cursor is off the window; no tracking of the real cursor while the pointer is posted |
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
 
-New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `decorations.rs`,
+New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `chips.rs`, `decorations.rs`,
 `direction.rs`, `frame_clock.rs`, `glass.rs`, `glide.rs`, `keys.rs`, `letter_spacing.rs`,
-`line_notes.rs`, `monitor.rs`, `reorder.rs`, `run_size.rs`, `smooth_scroll.rs`, `text_direction.rs`,
-`text_hit.rs`, `tooltip.rs`, `tests/`),
-`crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `glass/mod.rs`,
+`line_notes.rs`, `monitor.rs`, `pointer.rs`, `reorder.rs`, `run_size.rs`, `smooth_scroll.rs`,
+`text_direction.rs`, `text_hit.rs`, `tooltip.rs`, `tests/`),
+`crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `chips.rs` (tests only), `glass/mod.rs`,
 `glass/glass.hlsl`, `glass/tests.rs`, `keys.rs`, `letter_spacing.rs` (tests only),
-`monitor.rs`, `monitor/tests.rs`, `run_size.rs`, `shape.rs`, `wheel_settings.rs`),
+`monitor.rs`, `monitor/tests.rs`, `pointer.rs`, `run_size.rs`, `shape.rs`,
+`wheel_settings.rs`),
 `crates/gpui/examples/bisim_rtl.rs`, `crates/gpui/examples/bisim_glass.rs`,
 `crates/gpui/examples/bisim_run_size.rs` and this page. No crate was added
 for glass, run sizes or letter spacing, nor for the frame clock: gpui's `windows`
@@ -474,6 +504,10 @@ dependency takes the workspace's features, which already include
 - `line_layout.rs`, `layout_line` and `layout_wrapped_line`: keep the
   `crate::bisim::bidi` hooks at their start and around upstream's shaping and
   wrapping.
+- `line.rs` and `line_layout.rs`, chips: keep `bisim::chips::paint` first in
+  `paint_line_background`'s layer, the early returns going on for a line
+  with a chip, and `breaks_before_controls` then `keep_breaks` right after
+  `compute_wrap_boundaries` collects its break opportunities.
 - `window.rs`, `paint_deferred_draws`: this branch puts a deferred draw's
   text style stack back for its paint (`bisim::direction::enter_deferred_paint`),
   as upstream does for its prepaint only. So whatever a deferred element reads
@@ -1083,6 +1117,126 @@ with the caret moved into the middle lands there.
 - GPUI's own number shaping (`fast::number_shaping`) does not take a
   spaced line: it compares the runs it gets back with the id it asked for,
   which differ, and leaves the line to the platform, which spaces it.
+
+## Chips
+
+(2026-12-10.) The web draws a mention on a rounded box padded at its sides
+(`.mention`: `border-radius: 3px; padding: 0 2px`), inline code on another
+(Tailwind's `rounded px-1 py-0.5`: 4 px corners, 4 px at the sides, 2 px
+above and below) and a time on an inline block (`inline-block rounded px-1
+py-px`). A text run's background in GPUI is a square band from glyph to
+glyph over the whole line height, so the native app drew each chip square,
+as tall as the line and tight to its letters, and the text after inline
+code stood 8 px nearer it than the web's.
+
+```rust
+use gpui::{TextChip, font, px};
+
+let code = TextChip {
+    background: inset,
+    corner_radius: px(4.),
+    padding_x: px(4.),
+    padding_y: px(2.),
+    ..TextChip::default()
+};
+TextRun { font: font("Consolas").size_adjust(0.85).chip(code), background_color: None, .. }
+```
+
+`Font::chip(TextChip)` is the API. `TextChip` holds the box's colour
+(`background`), `corner_radius`, `padding_x` (at each end, laid out: the
+text after it moves, as CSS `padding-inline`), `padding_y` (above and
+below, painted only: the line keeps its height, as CSS paints an inline
+box's block padding), `inline_block` (the box stands on the run's line box,
+the line height at its scale, rather than its content area, and takes no
+row break, as CSS draws an `inline-block`), `nowrap` (no row break inside
+it, `white-space: nowrap`) and `content_font` (the face whose ascent and
+descent give the box its height, the run's own when `None`). Like a size
+and a spacing, the chip works wherever a font goes and composes with both
+in either order; another chip replaces it.
+
+What it does:
+
+- **A chip is a stretch of text**, however many runs cut it: a selection
+  or a search mark inside it (run backgrounds of their own) keeps it one
+  box. A new chip begins where an isolate opens right after another closes,
+  so two mentions back to back (each in its own isolate, as Bisim writes
+  them) are two boxes.
+- **Its padding is laid out**: on its left a blank glyph of its own (the
+  face's space, which draws nothing) with the byte index of the chip's
+  leftmost glyph, on its right a gap after its rightmost glyph. Each
+  belongs to the cluster beside it, so it wraps with it: a row that begins
+  with a chip begins with its padding, and its box is flush with the rows
+  above and below, as CSS lays it out; one that ends with a chip keeps the
+  gap. A right-to-left chip has its padding outside its ends as well (on
+  its left the padding of its last character, on its right the gap of its
+  first). Caret stops, hit testing, `x_ranges_for_range`, wrapping and the
+  reordering of right-to-left text all work from where glyphs stand, so
+  they follow: a click in a padding names the character beside it, the
+  caret before or after the chip stands outside its box, and a selection
+  of its text covers the box.
+- **It is painted** first in `paint_line_background`, so a run background
+  (a selection, a search mark, a spoiler) shows over it: a box from the
+  chip's first glyph to its last, paddings included, rounded at the ends a
+  padding stands at, square where a row break cuts it (as CSS slices an
+  inline box), and with no padding at the sides, rounded at both. Its
+  height is the content area of the chip's font (its ascent above the
+  baseline, its descent below) and `padding_y` beyond, or for an inline
+  block the line box (the line height at the run's scale, its half leading
+  above the ascent) and `padding_y` beyond.
+
+Seen in Bisim's native app at 100 %, 1264 x 792, beside the web in Chrome
+at the same size, Persian and English, dark: inline code 77 px wide in
+both ("cargo test"), its box 19 px tall; a time 25 px tall and as wide as
+the web's (40.8 px for «۱۳:۳۰»); a mention 24 px tall in Persian (with
+`content_font` Vazirmatn's, the web's first font there; Inter's content
+area alone gave 18), where the web's is 23, measured again on 2026-12-10
+(the app's Vazirmatn file against the web's), and 19 in English as the
+web draws it, its padding 2 px at each end. A chip beginning a row is flush with the row's
+start, in a left-to-right row and a right-to-left one; a selection dragged
+across chips in either direction takes the same text as the web's, and
+covers a chip's padding too, where Chrome leaves it out.
+
+### How it works
+
+The chip travels in the font's identity, as a run's size and spacing do
+(`bisim::run_size`, whose registry keeps all three): `chip` names a family
+that stands for the family with the chip's look (`"Inter ▢2"`), and
+`SizedFonts::font_id` gives it an id of its own: that look on the run's
+face at its scale (`chip_of`), with `CHIP_BIT` (1 << 29) set in it, so a
+line is seen to hold a chip from its ids alone. The platform never sees a
+chip: `SizedFonts::layout_line` lays the line out with the ids without one,
+and every other method answers for the face at its scale.
+
+`bisim::bidi::shape_line`, the one path every line is shaped through, ends
+with `bisim::chips::lay_out`, once the line is in its final visual order:
+it finds each chip's stretch from the runs, gives its glyphs the chip's id
+(the padding on the left, and the rightmost glyph, ids that say so), puts
+in the padding and moves every glyph right of it. The line layout cache
+keeps the laid-out line. Wrapping drops the break opportunities inside a
+chip kept whole, in upstream's `compute_wrap_boundaries` (a hook) and in
+`bisim::bidi`'s logical rows. Painting walks the rows as
+`paint_line_background` does (`bisim::chips::pieces`).
+
+### Known gaps of chips
+
+- Two chips of the same look next to each other with no isolate between
+  them are one box: two inline code spans written back to back, or a chip
+  without side padding beside one of the same look.
+- A chip's text broken across rows by its own bidi order (a right-to-left
+  word inside a left-to-right chip that is not in an isolate) is painted as
+  one box per stretch it shows in, each square at its inner ends.
+- `padding_y` is painted only and never grows the line, as CSS paints an
+  inline box's; an inline block's taller box does not grow it either,
+  where CSS would.
+- The padding on the left is the face's space glyph; a face without one
+  gets no side padding (its box is still drawn, rounded at both ends).
+- `nowrap` and `inline_block` keep a chip on one row only while a row is
+  wide enough for it: a chip wider than the row breaks inside, where CSS
+  would let it overflow.
+- The hit test of a line that does not reorder is upstream's glyph walk: a
+  point in the right half of the chip's last character, nearer its left
+  edge than the gap's end, names the boundary before it (the gap counts
+  as the character's own width there).
 
 ## Smooth wheel scrolling
 
@@ -1952,6 +2106,64 @@ events and their dispatch are as they were, so an app that reads none of
 the three and does not ask for the lock keys behaves as before; code that
 builds a `KeystrokeEvent` itself fills them.
 
+## The pointer leaving a window
+
+(2026-12-10.) Windows tells a window the pointer left with `WM_MOUSELEAVE`
+(its client area) or `WM_NCMOUSELEAVE` (its non-client area, a title bar
+among it), once `TrackMouseEvent` asked for it. Upstream's `gpui_windows`
+then only marked the window not hovered and sent no `MouseExited`, which
+macOS, X11 and Wayland send: the frame was still hit tested at the last
+point the pointer was seen, so the element lit there under the pointer (a
+row, a button) stayed lit, and its tooltip stayed up, until the pointer came
+back. In Bisim's app every tooltip did.
+
+- **`MouseExited` on Windows** (`gpui_windows::bisim::pointer::leave`):
+  after upstream's handling of either leave, a `MouseExited` goes to the
+  window when the real cursor is off it (`GetCursorPos`, then
+  `WindowFromPoint` and its root window): a leave that Windows sends as the
+  pointer moves between the client area and the title bar, or onto a child
+  window, keeps the cursor on the window and sends none, and the move that
+  follows hit tests where the pointer is. Its position is the real cursor's
+  in the window's pixels (outside it), its button the one held. The point
+  the last move named is set to it, so the pointer coming back in where it
+  went out is not dropped as a repaint's move (`handle_mouse_move_msg`
+  drops a move to the last point). None goes either while the window holds
+  the mouse capture (a button pressed in it is still down, `GetCapture`):
+  GPUI Kit ends a text selection, an input's drag and a resize handle's
+  drag on `MouseExited`, so a leave sent mid drag would cut a drag that
+  goes past the window's edge (seen with a posted leave in the middle of a
+  posted drag over a message in Bisim's app, 2026-12-10: the selection
+  stopped there). Whether Windows sends a leave while the capture is held
+  was not seen; if it does, a hover can stay lit after a drag let go
+  outside the window, as before.
+- **A tooltip ends with it** (`bisim::tooltip::end_on_exit`): upstream ends
+  a tooltip only on a mouse move off its element, and checks a shown one at
+  paint against the last point the pointer was seen, which `MouseExited`
+  leaves as it was, so even with the event a tooltip stayed up, and one
+  still waiting for its delay showed after the pointer had gone. Each
+  tooltip's handlers now clear it on `MouseExited`, shown, waiting to show
+  or waiting to hide, on every platform. Hover styles and `on_hover`
+  already ended on it (`fast::pointer`, `Interactivity`).
+- **A posted pointer** (`gpui::bisim_pointer::set_posted_input(true)`,
+  process-wide, off by default): a test driver that works a window kept off
+  the screen with posted messages has a pointer the real cursor never
+  follows, and Windows answers each posted move with a leave of its own at
+  once, the real cursor being elsewhere, so every hover would end as it
+  began. Under the switch `start_tracking_mouse` asks `TrackMouseEvent` for
+  a query alone (`TME_QUERY`, which arms nothing), so the only leave is one
+  the driver posts, and it ends in a `MouseExited` as it is. Only Windows
+  reads it. Bisim's app turns it on in a test run (`BISIM_TEST_OFFSCREEN`).
+
+Tests: `cargo test -p gpui --features test-support --lib
+bisim::tests::tooltip` (a shown tooltip and the hover under it end as the
+pointer leaves and come back as it returns where it went out; a tooltip
+waiting to show never shows once it left; both fail without
+`end_on_exit`), `cargo test -p gpui_windows --lib bisim::pointer` (which
+leave is the pointer leaving, never while the window holds the capture;
+a posted pointer arms no tracking). The real
+cursor leaving a window on the screen was not tried: the leave was seen in
+Bisim's app with posted messages (its README).
+
 ## Tests
 
 - `cargo test -p gpui --features test-support --lib bisim`: caret stops,
@@ -2030,6 +2242,23 @@ builds a `KeystrokeEvent` itself fills them.
   selection), a paragraph with sized runs wrapped at a width (rows within
   it but for a space hanging at a row's end, every caret position mapping
   back), and a sized font's metrics.
+- Chips: `cargo test -p gpui --features test-support --lib
+  bisim::tests::chips` (a chip padded at both ends and the text after it
+  moved, none without side padding, a click in a padding, the caret around
+  a chip and a selection of it, a right-to-left chip padded outside its
+  ends and a selection ending inside it, two isolated mentions back to back
+  as two boxes, a chip cut by a row break square there, a chip beginning a
+  row with its padding and ending one with its gap, a right-to-left row
+  beginning with a chip ending at its right edge, a chip kept whole taking
+  no break inside, its box from the content area or the line box, painted
+  without a run background and under a selection, laid out in a text
+  element, and a row breaking before the isolate a mention opens after a
+  space, left to right with and without a chip and in a right-to-left
+  line's logical rows) and `cargo test -p gpui_windows --lib bisim::chips`,
+  on DirectWrite with the app's fonts (inline code in Consolas padded at
+  both ends; a channel mention isolated in a Persian line padded outside
+  its ends, a selection of it covering its box; a row breaking before an
+  isolated mention, whose marks DirectWrite gives no glyph).
 - Letter spacing: `cargo test -p gpui --features test-support --lib
   letter_spacing` (the family a spaced font names, spacing and sizing in
   either order, ligatures off unless set, which characters take spacing as

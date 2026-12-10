@@ -122,6 +122,7 @@ pub use anyhow::Result;
 pub use app::*;
 pub use asset_cache::*;
 pub use assets::*;
+pub use bisim::chips::TextChip;
 pub use bisim::direction::{LayoutDirection, TextStart};
 pub use bisim::glass::{Glass, GlassRefinement, GlassStyled};
 #[doc(hidden)]
@@ -130,6 +131,7 @@ pub use bisim::glass::{
 };
 pub use bisim::keys as bisim_keys;
 pub use bisim::monitor as bisim_monitor;
+pub use bisim::pointer as bisim_pointer;
 #[doc(hidden)]
 pub use bisim::run_size::sized_face as bisim_sized_face;
 pub use bisim::text_direction::TextDirection;

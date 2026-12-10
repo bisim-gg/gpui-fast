@@ -1,5 +1,6 @@
 mod anchored;
 mod bidi;
+mod chips;
 mod decorations;
 mod deferred;
 mod direction;

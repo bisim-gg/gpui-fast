@@ -1,11 +1,13 @@
 //! Everything Bisim adds to gpui-fast lives under this module: right-to-left
 //! text and layout (Persian), the glass material (`glass`), run sizes
-//! (`run_size`) and letter spacing (`letter_spacing`), where a tooltip
+//! (`run_size`), letter spacing (`letter_spacing`) and a run drawn on a box
+//! of its own (`chips`), where a tooltip
 //! stands (`tooltip`) and the smooth wheel (`smooth_scroll`), which glides
 //! on Bisim Glide (`glide`), sampled when each frame will be on screen
 //! (`frame_clock`), the performance monitor's core (`monitor`, exported as
-//! `gpui::bisim_monitor`), and what a keystroke event tells of its key press
-//! (`keys`, exported as `gpui::bisim_keys`).
+//! `gpui::bisim_monitor`), what a keystroke event tells of its key press
+//! (`keys`, exported as `gpui::bisim_keys`), and the pointer leaving a
+//! window (`pointer`, exported as `gpui::bisim_pointer`).
 //!
 //! gpui-fast is a fork of Zed's GPUI that keeps merging upstream; Bisim's
 //! fork keeps merging gpui-fast the same way. So this module follows
@@ -15,6 +17,7 @@
 //! Every upstream file Bisim changes, and why, is listed in `docs/bisim.md`.
 
 pub(crate) mod bidi;
+pub(crate) mod chips;
 pub(crate) mod decorations;
 pub(crate) mod direction;
 pub(crate) mod drag_select;
@@ -25,6 +28,7 @@ pub mod keys;
 pub(crate) mod letter_spacing;
 pub(crate) mod line_notes;
 pub mod monitor;
+pub mod pointer;
 pub(crate) mod reorder;
 pub(crate) mod run_size;
 pub(crate) mod smooth_scroll;

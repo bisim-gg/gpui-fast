@@ -228,6 +228,9 @@ impl LineLayout {
         break_indices.clear();
         break_indices
             .extend(LineWrapper::break_indices(text).filter(|index| glyph_indices.contains(index)));
+        let starts = |index| glyph_indices.contains(&index); // bisim: a break before an isolate
+        crate::bisim::bidi::breaks_before_controls(text, &starts, break_indices);
+        crate::bisim::chips::keep_breaks(self, break_indices); // bisim: a chip kept whole
         let mut glyphs = self
             .runs
             .iter()

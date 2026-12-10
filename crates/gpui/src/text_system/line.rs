@@ -166,7 +166,7 @@ impl ShapedLine {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<()> {
-        if !has_background(&self.decoration_runs) {
+        if !has_background(&self.decoration_runs) && !crate::bisim::chips::in_layout(&self.layout) {
             return Ok(());
         }
         let align = crate::bisim::direction::line_align(align, &self.text, window, cx);
@@ -429,7 +429,7 @@ impl LineLayout {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<()> {
-        if !has_background(decoration_runs) {
+        if !has_background(decoration_runs) && !crate::bisim::chips::in_layout(self) {
             return Ok(());
         }
         paint_line_background(
@@ -510,7 +510,8 @@ impl WrappedLine {
             None => self.layout.wrap_width,
         };
 
-        if !has_background(&self.decoration_runs) {
+        let chips = crate::bisim::chips::in_layout(&self.layout.unwrapped_layout);
+        if !has_background(&self.decoration_runs) && !chips {
             return Ok(());
         }
         let align = crate::bisim::direction::line_align(align, &self.text, window, cx);
@@ -791,7 +792,8 @@ fn paint_line_background(
     window: &mut Window,
     cx: &mut App,
 ) -> Result<()> {
-    if crate::fast::glyphs::has_no_background(decoration_runs) {
+    let chips = crate::bisim::chips::in_layout(layout);
+    if crate::fast::glyphs::has_no_background(decoration_runs) && !chips {
         return Ok(());
     }
     let line_bounds = crate::fast::text::line_paint_bounds(
@@ -803,6 +805,9 @@ fn paint_line_background(
         wrap_boundaries,
     );
     window.paint_layer(line_bounds, |window| {
+        // bisim: a run's chip, under the run backgrounds (`bisim::chips`).
+        let at = (origin, line_height, &align, align_width);
+        crate::bisim::chips::paint(at, layout, wrap_boundaries, window, cx);
         let decoration_lookup =
             crate::bisim::decorations::DecorationRunLookup::new(decoration_runs);
         let mut wraps = wrap_boundaries.iter().peekable();
