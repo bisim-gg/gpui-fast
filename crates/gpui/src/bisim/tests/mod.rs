@@ -3,6 +3,7 @@ mod bidi;
 mod decorations;
 mod deferred;
 mod direction;
+mod drag_select;
 mod frame_clock;
 mod glass;
 mod glide;

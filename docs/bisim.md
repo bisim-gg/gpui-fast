@@ -151,6 +151,31 @@ prints Persian test strings, which the console's code page cannot.
   paragraph) had a negative width and was not painted. `paint_line`'s own
   end for an underline or strikethrough still reads upstream's first-row
   offset (Known gaps).
+- **Selecting by dragging, as a browser does** (`bisim::drag_select`, ours):
+  `TextLayout::selection_for_drag(anchor, focus)` gives the bytes a drag
+  between two window points selects, and
+  `TextLayout::selection_edge_for_drag(point, rest_after)` the end of the
+  part one text holds when the drag goes on into another text. Each end
+  falls on the half of the glyph cluster under it, read in that cluster's
+  own direction (DirectWrite's `HitTestPoint` reads it so); beside a row,
+  on the row's paragraph start or end (left of a Persian row is its end).
+  Where a Persian run meets an English one two carets stand at one x, the
+  end of one run and the start of the other: of the carets where each end
+  shows, the pair whose highlight strays least from the span between the
+  two ends on screen is taken, and an end whose drag goes on into another
+  row or text is matched to the span from it to the row's edge the
+  selection goes on from. Pressing between "RP" and the space before it in
+  «سرور RedLine RP» and dragging left over "Line" selects "Line RP";
+  dragging right over «ر» selects «ر ». A soft-wrapped row ends before the
+  spaces hanging at its end (they are selected only with the row after
+  them), and a mark closing an isolate (PDI) goes with the cluster after it,
+  so a drag to the edge of an isolated name stops before the mark, both as
+  the browser does. Upstream's `index_for_position` gives a character, not
+  a caret, and GPUI Kit's own selection projects it left to right; the
+  rules were checked against the browser's own drags on the same texts,
+  fonts and widths, each end on the same fraction of the same glyph: 59 of
+  65 alike, in a window with the app's own selectable text; the other six
+  end inside the «لا» of «سلام» (Known gaps).
 - **Hit testing aligned text** (`bisim::text_hit`): a line is painted at an
   offset its alignment gives each row, which upstream's hit testing never took
   off; with Persian aligned right (in a right-to-left window, or in an app
@@ -325,6 +350,10 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
   `WrappedLine::x_ranges_for_range`, `WrappedLine::paragraph_direction` (the
   base a line was shaped with, forced or its own), and the bidi-aware shadows
   listed above.
+- `TextLayout::selection_for_drag(anchor, focus) -> Range<usize>` and
+  `TextLayout::selection_edge_for_drag(position, rest_after) -> usize`
+  (`bisim::drag_select`): what a drag selects of a painted text, as a
+  browser selects it.
 - The performance monitor's core (`bisim::monitor`), exported as the module
   `gpui::bisim_monitor`: `set_enabled`, `enabled`, `counters` (`Counters`),
   `layout_clock`, `frames` (`Frame`, with `present_call`, `FRAMES`),
@@ -1937,7 +1966,13 @@ builds a `KeystrokeEvent` itself fills them.
   (`tests/anchored.rs`), and a background reaching the end of a row aligned
   right, centered, or the last row of a wrapped line, painted where the row
   is, and a background alone not beginning a font run
-  (`tests/decorations.rs`), and the character under an x being the glyph
+  (`tests/decorations.rs`), and drags over mixed Persian and English lines
+  selecting what the browser selects, on the app's own layouts (glyphs
+  DirectWrite placed for Vazirmatn and Inter at 15px, wrapped and not, a
+  name isolated in a sentence) with the browser's measured ends, and the
+  caret on a glyph's halves, both carets where runs meet, a wrapped row's
+  end before its hanging spaces and an isolate's closing mark
+  (`tests/drag_select.rs`), and the character under an x being the glyph
   covering it: two digits in right-to-left text, a glyph drawing nothing
   at a letter's x (`tests/bidi.rs`). Most of the caret and split tests are #57239's and
   #57240's, adapted. Note that `cargo test -p gpui --lib` without
@@ -2289,6 +2324,13 @@ builds a `KeystrokeEvent` itself fills them.
   under the pointer at the start of a wrapped Persian paragraph's last row
   would show it). The fix would be the background's
   (`bisim::decorations::last_row_end_x`).
+- Dragging (`bisim::drag_select`): a ligature is one glyph cluster, so a
+  drag's end inside the «لا» of «سلام» takes both its letters or neither;
+  the browser divides a ligature's width between its letters and can stop
+  between them («سل»). Splitting the cluster here would also need half a
+  glyph's background painted, which `paint_line_background` paints per
+  glyph. Seen in the browser's six drags ending there; every other drag it
+  ran selected alike.
 - Keystroke details: only Windows names a physical key, and only the
   number pad's keys and the three lock keys. Asked for, a lock key's
   key-down has no key-up; Ctrl and Pause is Windows' Break (`VK_CANCEL`),

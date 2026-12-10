@@ -17,6 +17,7 @@
 pub(crate) mod bidi;
 pub(crate) mod decorations;
 pub(crate) mod direction;
+pub(crate) mod drag_select;
 pub(crate) mod frame_clock;
 pub(crate) mod glass;
 pub(crate) mod glide;
