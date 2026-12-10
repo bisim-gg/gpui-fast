@@ -7,7 +7,8 @@
 //! (`frame_clock`), the performance monitor's core (`monitor`, exported as
 //! `gpui::bisim_monitor`), what a keystroke event tells of its key press
 //! (`keys`, exported as `gpui::bisim_keys`), and the pointer leaving a
-//! window (`pointer`, exported as `gpui::bisim_pointer`).
+//! window (`pointer`, exported as `gpui::bisim_pointer`), and pixel snapping
+//! as a browser snaps (`snap`).
 //!
 //! gpui-fast is a fork of Zed's GPUI that keeps merging upstream; Bisim's
 //! fork keeps merging gpui-fast the same way. So this module follows
@@ -32,6 +33,7 @@ pub mod pointer;
 pub(crate) mod reorder;
 pub(crate) mod run_size;
 pub(crate) mod smooth_scroll;
+pub(crate) mod snap;
 pub(crate) mod text_direction;
 pub(crate) mod text_hit;
 pub(crate) mod tooltip;

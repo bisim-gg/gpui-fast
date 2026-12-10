@@ -2584,14 +2584,14 @@ impl Interactivity {
                 .map(|handle| handle.0.borrow_mut());
 
             let rem_size = window.rem_size();
-            // Taffy lays the box out with the padding snapped to the device pixel
-            // grid (`to_taffy`); recomputed unsnapped, e.g. py_1 at a fractional
+            // Taffy lays the box out with the padding on the 1/64 grid (bisim:
+            // `bisim::snap::length`); recomputed otherwise, e.g. py_1 at a fractional
             // rem size, it exceeds `bounds` and leaves the box scrollable by the
             // sub-pixel difference.
             let padding = style
                 .padding
                 .to_pixels(bounds.size.into(), rem_size)
-                .map(|edge| window.pixel_snap(*edge));
+                .map(|edge| crate::bisim::snap::unsnapped(*edge, window));
             let padding_size = size(padding.left + padding.right, padding.top + padding.bottom);
             // The floating point values produced by Taffy and ours often vary
             // slightly after ~5 decimal places. This can lead to cases where after
@@ -5854,12 +5854,11 @@ mod tests {
                 _window: &mut Window,
                 _cx: &mut Context<Self>,
             ) -> impl IntoElement {
-                // 4.25px of padding snaps to 4px in layout, so a 42px child
-                // fits the 50px box exactly.
+                // bisim: padding keeps its fractions (`bisim::snap`): 4.25 + 42 + 4.25 is 50.5px.
                 div().size_full().child(
                     div()
                         .id("container")
-                        .h(px(50.))
+                        .h(px(50.5)) // bisim
                         .w(px(100.))
                         .py(px(4.25))
                         .overflow_y_scroll()

@@ -220,10 +220,11 @@ fn measure_inputs(
 ) -> TextMeasureInputs {
     let text_style = crate::fast::text_style::text_style(window);
     let font_size = text_style.font_size.to_pixels(window.rem_size());
-    let line_height = window.pixel_snap(
+    let line_height = crate::bisim::snap::unsnapped(
         text_style
             .line_height
             .to_pixels(font_size.into(), window.rem_size()),
+        window,
     );
     let line_height =
         crate::bisim::run_size::line_height(line_height, &text_style, font_size, &runs, window);
