@@ -1248,6 +1248,172 @@ fn a_present_is_timed_and_given_to_the_frame_before_it() {
     assert_eq!(monitor::frames(id).len(), 1);
 }
 
+/// A display that refreshes `hz` times a second refreshes this often.
+fn every(hz: f64) -> Duration {
+    Duration::from_secs_f64(1.0 / hz)
+}
+
+/// Each present's share of a frame shown, the presents at `at` (ms from the
+/// first), on a display refreshing every `interval`.
+fn shares(at: &[f64], interval: Option<Duration>) -> Vec<f64> {
+    let start = scheduler::Instant::now();
+    let mut shown = monitor::ShownFrames::default();
+    at.iter()
+        .map(|ms| shown.present(start + Duration::from_secs_f64(ms / 1000.0), interval))
+        .collect()
+}
+
+/// The shares of the presents in each whole second.
+fn per_second(at: &[f64], shares: &[f64]) -> Vec<f64> {
+    let seconds = (at.last().copied().unwrap_or(0.0) / 1000.0) as usize;
+    (0..seconds)
+        .map(|second| {
+            at.iter()
+                .zip(shares)
+                .filter(|(ms, _)| (**ms / 1000.0) as usize == second)
+                .map(|(_, share)| share)
+                .sum()
+        })
+        .collect()
+}
+
+/// Presents once a refresh, each up to 2 ms early or late against the
+/// display's refreshes (a window drawn on the compositor's clock), all count
+/// whole, wherever the refreshes fall: a second reads the refreshes in it.
+#[test]
+fn presents_once_a_refresh_count_whole_however_they_jitter() {
+    for hz in [60.0, 144.0] {
+        let period = 1000.0 / hz;
+        // A spread of offsets within 2 ms either way, none repeating soon.
+        let jitter = |k: usize| ((k * 7919 % 41) as f64 - 20.0) / 10.0;
+        let at: Vec<f64> = (0..(hz as usize * 5))
+            .map(|k| k as f64 * period + 2.0 + jitter(k))
+            .collect();
+        let shares = shares(&at, Some(every(hz)));
+        assert!(shares.iter().all(|share| *share == 1.0), "{hz} Hz: {shares:?}");
+        for (second, shown) in per_second(&at, &shares).into_iter().enumerate() {
+            assert!((shown - hz).abs() <= 1.0, "{hz} Hz, second {second}: {shown}");
+        }
+    }
+}
+
+/// A window presenting 109 times a second (drawn on a 280 Hz compositor's
+/// clock) on a 60 Hz display shows 60 of them a second.
+#[test]
+fn presents_faster_than_the_display_count_its_refreshes() {
+    let at: Vec<f64> = (0..109 * 5).map(|k| k as f64 * 1000.0 / 109.0).collect();
+    let shares = shares(&at, Some(every(60.0)));
+    let seconds = per_second(&at, &shares);
+    assert!((seconds[0] - 61.0).abs() < 0.6, "{seconds:?}");
+    for shown in &seconds[1..] {
+        assert!((shown - 60.0).abs() < 0.6, "{seconds:?}");
+    }
+}
+
+/// A burst of 40 presents 8 ms apart after a pause spans 312 ms, about 19
+/// refreshes at 60 Hz: it counts about 20, not 40.
+#[test]
+fn a_burst_counts_the_refreshes_it_spans() {
+    let at: Vec<f64> = (0..40).map(|k| 1000.0 + k as f64 * 8.0).collect();
+    let shown: f64 = shares(&at, Some(every(60.0))).iter().sum();
+    assert!((19.0..=21.5).contains(&shown), "{shown}");
+}
+
+/// Presents a refresh or more apart count whole; a present with no refresh
+/// interval read counts whole too, and one with an interval again starts
+/// with a refresh to spend.
+#[test]
+fn sparse_presents_and_an_unknown_refresh_count_whole() {
+    let at: Vec<f64> = (0..20).map(|k| k as f64 * 100.0).collect();
+    assert!(shares(&at, Some(every(60.0))).iter().all(|share| *share == 1.0));
+    let at: Vec<f64> = (0..20).map(|k| k as f64 * 0.5).collect();
+    assert!(shares(&at, None).iter().all(|share| *share == 1.0));
+    assert!(shares(&at, Some(Duration::ZERO)).iter().all(|share| *share == 1.0));
+
+    let start = scheduler::Instant::now();
+    let mut shown = monitor::ShownFrames::default();
+    for k in 0..5 {
+        assert_eq!(shown.present(start + Duration::from_micros(k), None), 1.0);
+    }
+    assert_eq!(shown.present(start + Duration::from_micros(5), Some(every(60.0))), 1.0);
+    assert_eq!(shown.whole(), 6);
+    // A refresh was left: the next present at once counts it, the one after
+    // nothing.
+    assert_eq!(shown.present(start + Duration::from_micros(5), Some(every(60.0))), 1.0);
+    assert_eq!(shown.present(start + Duration::from_micros(5), Some(every(60.0))), 0.0);
+    assert_eq!(shown.whole(), 7);
+    // A present read before the last finds no refresh passed.
+    assert_eq!(shown.present(start, Some(every(60.0))), 0.0);
+}
+
+/// Over any stretch of presents, however they come, the frames counted are
+/// never more than the refreshes the stretch spans and 2; a display that
+/// changes its rate is counted at each present's rate.
+#[test]
+fn never_more_than_the_refreshes_spanned() {
+    // Gaps of 0 to 30 ms, a spread with runs of short ones.
+    let mut ms = 0.0;
+    let at: Vec<f64> = (0..400)
+        .map(|k| {
+            ms += (k * 104_729 % 31) as f64 * if k % 50 < 25 { 0.2 } else { 1.0 };
+            ms
+        })
+        .collect();
+    for hz in [60.0, 144.0, 280.0] {
+        let shares = shares(&at, Some(every(hz)));
+        for i in 0..at.len() {
+            let mut sum = 0.0;
+            for j in i..at.len() {
+                sum += shares[j];
+                let refreshes = (at[j] - at[i]) / (1000.0 / hz);
+                assert!(sum <= refreshes + 2.0 + 1e-6, "{hz} Hz, {i}..={j}: {sum} > {refreshes} + 2");
+            }
+        }
+    }
+    // 60 Hz, then 144 Hz: presents every 7 ms count 0.42 then whole.
+    let start = scheduler::Instant::now();
+    let mut shown = monitor::ShownFrames::default();
+    let mut at = start;
+    for _ in 0..10 {
+        at += Duration::from_millis(7);
+        shown.present(at, Some(every(60.0)));
+    }
+    at += Duration::from_millis(7);
+    let share = shown.present(at, Some(every(60.0)));
+    assert!((share - 0.42).abs() < 0.01, "{share}");
+    for _ in 0..10 {
+        at += Duration::from_millis(7);
+        assert_eq!(shown.present(at, Some(every(144.0))), 1.0);
+    }
+}
+
+/// A window's presents count as shown against its display's refresh, as its
+/// frames read it (the test display's 60 Hz): three presents back to back
+/// show two refreshes' worth, one two refreshes later shows another.
+#[test]
+fn a_windows_presents_count_as_shown_at_its_displays_refresh() {
+    let _serial = serial();
+    let mut cx = test_context();
+    let window = cx.add_window(|_, _| Line { tick: 0 });
+    let id = window.window_id();
+    monitor::set_enabled(true);
+    redraw(&mut cx, window);
+    redraw(&mut cx, window);
+    for _ in 0..3 {
+        drop(monitor::present_timer(id));
+    }
+    let presents = monitor::presents(id);
+    assert_eq!(presents.count, 3);
+    assert_eq!(presents.shown, 2);
+    std::thread::sleep(every(60.0) * 2);
+    drop(monitor::present_timer(id));
+    let presents = monitor::presents(id);
+    assert_eq!(presents.count, 4);
+    assert_eq!(presents.shown, 3);
+    assert!(presents.shown <= presents.count);
+    monitor::set_enabled(false);
+}
+
 /// A frame of `micros` µs of text on the GPU.
 fn gpu_frame(micros: u64) -> monitor::GpuPasses {
     monitor::GpuPasses {

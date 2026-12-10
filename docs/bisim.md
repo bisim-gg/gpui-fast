@@ -383,7 +383,7 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
 - The performance monitor's core (`bisim::monitor`), exported as the module
   `gpui::bisim_monitor`: `set_enabled`, `enabled`, `counters` (`Counters`),
   `layout_clock`, `frames` (`Frame`, with `present_call`, `FRAMES`),
-  `presents` (`Presents`, with `call`), `PresentCall` (the swap chain's
+  `presents` (`Presents`, with `call` and `shown`, 2026-12-10), `PresentCall` (the swap chain's
   present call raw: `time` on the clock and the main thread's `cycles` in
   it, with `add`), `part` (`Part`), `parts`
   (`PartTime`), `gpu` (`GpuSample`, its `memory` an `Option` until counted;
@@ -1750,7 +1750,24 @@ part of the app takes in them, and the GPU's numbers, which
   its time held within the present's, its cycles as read): a present with
   no report, or a report that could not read the cycles, has none and is in
   `Presents::time` alone, and a report published outside a window's present
-  is no present's (the guard clears it as it starts). The monitor does not
+  is no present's (the guard clears it as it starts). Of the presents, it
+  counts those the window's display can show (`Presents::shown`, since
+  2026-12-10): a display shows at most one new frame a refresh, and of the
+  presents between two refreshes only the last (gpui_windows presents with
+  `Present(0, ..)`, a flip model swap chain, so a newer frame replaces one
+  not yet shown). Where the refreshes fall is not known (the compositor's
+  clock can be another display's, below), so the count does not depend on
+  it (`ShownFrames`): each refresh that passes gives a present a frame to
+  spend, up to two kept (`SHOWN_SLACK`), and a present counts for what it
+  finds, a whole frame at most, at the refresh interval of the window's
+  display as its last frame read it (`Window::refresh_interval`); with none
+  read, each present counts whole. Presents once a refresh, early and late
+  by up to half of one in turn, count one each (with half a refresh kept, a
+  144 Hz window jittering 2 ms lost frames), presents faster count the
+  refreshes that passed, and over any stretch the count is never more than
+  its refreshes and 2. Whole frames, the part of one carried. It is what a
+  display could show: a window covered or on no display counts the same.
+  The monitor does not
   turn cycles into time: they count at the time stamp counter's rate, which
   the app measures; the call's time less its cycles at that rate is the
   main thread waiting for the GPU, the rest the runtime's and the driver's
@@ -1934,13 +1951,15 @@ reports both at each present, while the monitor is on.
   is as it was. Nothing allocates: an erased part takes no slot of its own
   in the frame's element arena
   (`off_an_erased_part_takes_nothing_more_than_its_element`).
-- On: the window's counters copied once a frame and a frame pushed into
-  its ring (allocated once, 240 frames); one slot in the frame's element
+- On: the window's counters copied once a frame, its display's refresh
+  interval looked up (a map's), and a frame pushed into its ring (allocated
+  once, 240 frames); one slot in the frame's element
   arena for each erased part (the `Timed` around its element, a bump the
   arena frees with the frame); two clock reads and a borrow of
   the recorder for each phase of each part, and for its build; one clock
   read and a borrow of the recorder before and after each present (the
-  call its renderer reports cleared, then taken); and the timing the
+  call its renderer reports cleared, then taken, and the present counted
+  against the display's refresh: a few float operations); and the timing the
   switches turn on,
   one clock read around each layout computation and each measurement in
   it, and around each line the platform shapes (only lines the caches
@@ -2037,6 +2056,46 @@ reports both at each present, while the monitor is on.
   thread including the slice it is running, which the guard's test does not
   bound (a spinning thread's share of the counter's ticks depends on what
   else runs).
+- `Presents::shown` is what the window's display could show, not what it
+  showed: it does not know where the display's refreshes fall, nor whether
+  the window is covered or on a display at all. DXGI's frame statistics
+  (`IDXGISwapChain::GetFrameStatistics`, the presents the compositor
+  showed) were read on the app's composition swap chain on 2026-12-10 and
+  left alone: their count moved only while the window was on the main
+  display (at its creation, and for about 20 s it spent there by mistake),
+  and stood still on a 60 Hz display beside it and on no display, so they
+  cannot say what a window on another display shows. Their refresh counts
+  ran at the compositor's clock (280 Hz there), not the window's display's.
+- **A window can draw and present faster than its display refreshes**
+  (measured 2026-12-10 on Bisim's app, four displays, the main one at
+  280 Hz): gpui_windows' frames are paced by `DwmFlush` (`vsync.rs`,
+  `fast/frame_schedule.rs`), which returns at the compositor's next
+  composition, on the main display's clock (`DwmGetCompositionTimingInfo`
+  gave a period of 3.57 ms), whatever display the window is on. A trace
+  (a patch not kept in the fork; the window belonging to the 280 Hz main
+  display, the monitor closed): idle, 2 frames a second; a glide at a
+  person's pace (a notch every 150 ms) drew and presented 105 to 109 times
+  a second, present gaps p50 6.3 to 6.9 ms and never closer than one
+  composition; a key every 150 ms, 6 a second, every 15 ms, 25; a drag of
+  37 moves a second, 39. Only a posted burst (wheel notches 8 ms apart)
+  presented closer than a composition (9 of 133 gaps), GPUI's
+  present-only frames after high rate input. With the window belonging
+  to a 60 Hz display beside it (the monitor open, read from its rows): a
+  glide presented 105 to 156 times a second (the rows read 105, 112 and
+  141; a trace of two glides averaged 156 and 137; the main thread 95 to
+  97% busy; why the runs differ was not looked into); a drag of about
+  115 moves a second presented 117 times a second, one of about 225,
+  171, each frame drawn (none present-only); the display can show 60. In that trace the vsync worker woke about 200 times a
+  second, against 108 to 122 with the monitor closed, and the monitor's
+  window was invalidated 87 to 135 times a second while it drew under
+  once. On a single display, or where the window's display is the main
+  one, the clock is the window's own and nothing is wasted. Not changed:
+  pacing a window by its own display's refreshes needs that display's
+  vblank (`IDXGIOutput::WaitForVBlank` on its output, one worker serving
+  windows on several displays), Glide samples on the compositor's clock
+  (`bisim::frame_clock`) and would step differently, and nothing can be
+  seen on a real screen in a test run. The monitor counts the presents a
+  display can show apart (`Presents::shown`).
 
 ## Keystroke details
 
@@ -2460,6 +2519,19 @@ Bisim's app with posted messages (its README).
   than the present took and its cycles raw, none with no report, with a
   report that could not read the cycles or from a report published outside
   a present, and a sum of cycles stopping at the most a count holds; the
+  presents a display can show (`ShownFrames`, 2026-12-10): presents once a
+  refresh, each 2 ms early or late against the refreshes, at 60 and 144 Hz,
+  all count whole and each second reads its refreshes; 109 a second on a
+  60 Hz display count 60 a second (61 the first, with the frame kept to
+  spend); 40 presents 8 ms apart after a pause count 19 to 21.5; presents a
+  refresh or more apart count whole, as every present with no refresh
+  interval read or a zero one, and one with an interval after them starts
+  with two to spend; a present read before the last finds nothing; over
+  every stretch of 400 presents 0 to 30 ms apart, at 60, 144 and 280 Hz, the
+  count is never more than the refreshes spanned and 2; a display that
+  changes its rate counts each present at its own; and a window's presents
+  count at its display's refresh as its frames read it (the test display's
+  60 Hz: three back to back show two, one two refreshes later another); the
   glass passes and every
   pass add up; a part's own time leaves out the parts in it and the layout solve in
   it (an outer part spending 2 ms of its own around an erased inner part
