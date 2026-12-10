@@ -11,7 +11,8 @@
 //! pad's keys among them (`keys`, for `gpui::bisim_keys`). The pointer
 //! leaving a window is sent as `MouseExited` (`pointer`, for
 //! `gpui::bisim_pointer`). Letter spacing is checked against DirectWrite
-//! (`letter_spacing`, tests only).
+//! (`letter_spacing`, tests only). A toast takes the picture and the staying
+//! an app gave it (`toast`, for `gpui::bisim_toast`).
 //! Everything Bisim changes in gpui-fast is listed in `docs/bisim.md`.
 
 pub(crate) mod app_fonts;
@@ -25,6 +26,7 @@ pub(crate) mod monitor;
 pub(crate) mod pointer;
 pub(crate) mod run_size;
 pub(crate) mod shape;
+pub(crate) mod toast;
 pub(crate) mod wheel_settings;
 
 #[cfg(test)]
