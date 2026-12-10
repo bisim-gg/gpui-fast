@@ -2286,7 +2286,11 @@ showing five moving pictures (frames of 80, 100, 100, 150 and 200 ms),
 idle, the window active, on a 280 Hz display: before, 268 frames drawn and
 presented a second and the main thread 86% busy; after, 23 a second (the
 times those frames change) and 7 to 9%, the pictures changing 12.4, 9.7,
-6.9 and 4.8 times a second as their delays say. A glide over the channel
+6.9 and 4.8 times a second as their delays say. That is the best case,
+every picture having started in one layout: out of step (scrolled out of
+the layer and back at different times) it was 29 to 30 a second and 14 to
+17%, and pictures fully out of step wake the view once each, up to the
+display's rate when there are many. A glide over the channel
 drew from the list's layer on 109 of 114 frames, against none of 86 before.
 
 What is rendered again at each wake is still the whole view holding the
