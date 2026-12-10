@@ -7,7 +7,7 @@
 //! strikethrough and background went to the wrong glyphs. Each glyph now
 //! looks its run up by its byte index instead.
 
-use crate::{DecorationRun, StrikethroughStyle, UnderlineStyle};
+use crate::{DecorationRun, Pixels, StrikethroughStyle, UnderlineStyle};
 use smallvec::SmallVec;
 use std::ops::Range;
 
@@ -35,6 +35,39 @@ impl<'a> DecorationRunLookup<'a> {
         let end = self.run_ends[run_ix];
         Some((end - run.len as usize..end, run))
     }
+}
+
+/// Whether the decoration run just pushed (the last of `runs`) begins a new
+/// font run, `changed` saying a decoration run was pushed at all: a new
+/// color, underline or strikethrough does, as upstream's `shape_text` has
+/// it, so that a ligature never spans two colors. A new background alone
+/// does not, as upstream's own `TextSystem::font_runs` already has it: it
+/// changes no glyph. Splitting there shaped the text on either side apart,
+/// so a selection (painted as run backgrounds) cut a Persian word's joining
+/// at its edges, moved every glyph after it, and moved the carets the
+/// selection's own ends were found by on the next frame.
+pub(crate) fn splits_font_run(changed: bool, runs: &[DecorationRun]) -> bool {
+    match runs {
+        [.., previous, current] if changed => {
+            previous.color != current.color
+                || previous.underline != current.underline
+                || previous.strikethrough != current.strikethrough
+        }
+        _ => changed,
+    }
+}
+
+/// Where a line's last row ends in the window, for the background still open
+/// when `paint_line_background` has walked every glyph: past the last glyph
+/// (painted at `glyph_x`, at `layout_x` in the line) by what is left of the
+/// line's `width`. Upstream ended it at the line's origin plus its width,
+/// leaving out the offset an aligned row is painted at: in a row aligned
+/// right (every Persian paragraph in Bisim) the background reaching the
+/// row's right end, where the paragraph begins, came out with a negative
+/// width and was not painted, so a selection from a Persian line's start
+/// showed nothing on its first words.
+pub(crate) fn last_row_end_x(glyph_x: Pixels, layout_x: Pixels, width: Pixels) -> Pixels {
+    glyph_x + (width - layout_x)
 }
 
 /// A run's underline, its color defaulting to the run's text color.

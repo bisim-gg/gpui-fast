@@ -441,4 +441,55 @@ mod tests {
         }
         Ok(())
     }
+
+    /// A background changes no glyph (`bisim::decorations::splits_font_run`):
+    /// text with a background behind part of it, as a selection paints it,
+    /// is shaped exactly as the same text without one, its Persian letters
+    /// joined across the background's edges. Shaping the two sides apart
+    /// gave «س» its isolated form in «سرور» and moved every glyph after it.
+    #[test]
+    fn a_background_does_not_reshape_the_text_under_it() -> Result<()> {
+        let (_, text_system) = text_systems()?;
+        let shaped = |text: &str, background: Option<std::ops::Range<usize>>| {
+            let mut runs = Vec::new();
+            let mut at = 0;
+            if let Some(range) = background {
+                for (end, color) in [
+                    (range.start, None),
+                    (range.end, Some(gpui::red())),
+                    (text.len(), None),
+                ] {
+                    if end > at {
+                        runs.push(TextRun {
+                            len: end - at,
+                            background_color: color,
+                            ..run(text)
+                        });
+                    }
+                    at = end;
+                }
+            } else {
+                runs.push(run(text));
+            }
+            let lines = text_system
+                .shape_text(SharedString::new(text), px(16.), &runs, Some(px(600.)), None)
+                .unwrap();
+            let line = lines.into_iter().next().unwrap();
+            let glyphs = line
+                .unwrapped_layout
+                .runs
+                .iter()
+                .flat_map(|run| &run.glyphs)
+                .map(|glyph| (glyph.index, glyph.id.0, glyph.position.x))
+                .collect::<Vec<_>>();
+            glyphs
+        };
+        let text = "سرور RedLine RP";
+        let plain = shaped(text, None);
+        for range in [2..6, 0..2, 4..19, 2..12, 9..11, 8..10] {
+            let cut = shaped(text, Some(range.clone()));
+            assert_eq!(cut, plain, "a background behind {:?}", &text[range]);
+        }
+        Ok(())
+    }
 }

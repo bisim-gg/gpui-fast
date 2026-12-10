@@ -127,6 +127,25 @@ prints Persian test strings, which the console's code page cannot.
   index instead of walking the decoration runs in glyph order. Bisim kept the
   underline handler's byte range (newer than #57240) and gpui-fast's glyph
   painting hooks.
+- **A background is painted, never shaped** (`bisim::decorations`, ours):
+  upstream's `shape_text` began a new font run wherever a run's decoration
+  changed, a background included, and DirectWrite shapes font runs apart. An
+  app that paints a selection as run backgrounds (Bisim's messages do, as
+  the web paints `::selection`) cut the text at the selection's edges: a
+  Persian word lost its joining there («س» of «سرور» drawn on its own),
+  every glyph after it moved by up to 6px, and the carets the selection's
+  own ends are found by moved with them, so a pointer held still selected
+  one character more and one less on alternate frames. A new background
+  alone no longer begins a font run (`splits_font_run`), as upstream's own
+  `TextSystem::font_runs` already has it; a new color, underline or
+  strikethrough still does. And the background still open after a line's
+  last glyph now ends where that row is painted (`last_row_end_x`):
+  upstream ended it at the line's origin plus its width, leaving out the
+  offset an aligned row is painted at, so in a row aligned right a
+  background reaching the row's right end (the first words of a Persian
+  paragraph) had a negative width and was not painted. `paint_line`'s own
+  end for an underline or strikethrough still reads upstream's first-row
+  offset (Known gaps).
 - **Hit testing aligned text** (`bisim::text_hit`): a line is painted at an
   offset its alignment gives each row, which upstream's hit testing never took
   off; with Persian aligned right (in a right-to-left window, or in an app
@@ -337,7 +356,8 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 |---|---|---|
 | `crates/gpui_windows/src/direct_write.rs` | Zed PR #67281 verbatim: `DrawGlyphRun`, `StringIndexConverter`, `glyph_utf16_start_indices`, tests; `ClusterAnalyzer` removed | RTL runs were drawn reversed. Expect conflicts until upstream merges #67281, then take upstream's. |
 | `crates/gpui/src/text_system/line_layout.rs` | #67281's `LineLayout::split_at` partition; hooks: `layout_line` shapes through `bisim::bidi::shape_line`, `layout_wrapped_line` passes the result through `bisim::bidi::wrap_logically`, and both first hand a line with a forced direction to `bisim::bidi::forced_line` / `forced_wrapped`; `apply_force_width_to_layout` is `pub(crate)` | base direction, logical wrapping, forced direction |
-| `crates/gpui/src/text_system/line.rs` | #67281's test; `paint_line` and `paint_line_background` decorate by glyph index (#57240, an in-place rewrite of their decoration code); `ShapedLine::split_at` splits through `bisim::bidi::split_layout`; four one-line hooks resolve the alignment through `bisim::direction::line_align`, handing it the `App` for the `TextStart` global | decorations and alignment |
+| `crates/gpui/src/text_system/line.rs` | #67281's test; `paint_line` and `paint_line_background` decorate by glyph index (#57240, an in-place rewrite of their decoration code); `ShapedLine::split_at` splits through `bisim::bidi::split_layout`; four one-line hooks resolve the alignment through `bisim::direction::line_align`, handing it the `App` for the `TextStart` global; `paint_line_background` ends the background still open after the last glyph at `bisim::decorations::last_row_end_x` (one call in place of upstream's six lines) | decorations and alignment; a background at the end of an aligned row is painted |
+| `crates/gpui/src/text_system.rs`, backgrounds | `shape_text` asks `bisim::decorations::splits_font_run` whether a new decoration run begins a font run, in place of `!decoration_changed` | a background alone does not split shaping |
 | `crates/gpui/src/style.rs` | `Style::direction`, `TextStyle::direction` and `TextStyle::text_direction`, with their defaults | direction, inherited through the text style |
 | `crates/gpui/src/styled.rs` | `Styled::rtl`, `Styled::ltr`, `Styled::text_direction`, forwarding to `bisim::direction::set` and `bisim::text_direction::set` (allow-listed, one hunk of 15 lines) | public API |
 | `crates/gpui/src/elements/div.rs` | `compute_style_internal` ends with `bisim::direction::mirror_style` | mirrors every element style once, for layout and paint alike |
@@ -1909,7 +1929,10 @@ builds a `KeystrokeEvent` itself fills them.
   isolates and tabs put in UAX #9's order, and the base of a copied forced
   line (`tests/reorder.rs`), and an `anchored` host the size of the window
   covering it and a menu at a point growing toward the start side
-  (`tests/anchored.rs`). Most of the caret and split tests are #57239's and
+  (`tests/anchored.rs`), and a background reaching the end of a row aligned
+  right, centered, or the last row of a wrapped line, painted where the row
+  is, and a background alone not beginning a font run
+  (`tests/decorations.rs`). Most of the caret and split tests are #57239's and
   #57240's, adapted. Note that `cargo test -p gpui --lib` without
   `--features test-support` does not compile on gpui-fast itself
   (`scene.rs` tests use `HitboxId::placeholder`, which is behind that
@@ -1920,7 +1943,9 @@ builds a `KeystrokeEvent` itself fills them.
   parentheses, a wrapped Persian paragraph reading from its top row down,
   isolated names and channels in Persian sentences, one line and wrapped at
   every width, the caret inside them, a number after an isolate, tabs in a
-  Persian line, a word moved by a tab keeping its spacing with a ZWNJ), and
+  Persian line, a word moved by a tab keeping its spacing with a ZWNJ, a
+  background behind any part of a mixed Persian line leaving every glyph
+  as it was), and
   `bisim::app_fonts::tests` (Persian in an app-loaded font after a Latin one,
   a family named in `Font::fallbacks` first; they read
   `C:\Windows\Fonts\tahoma.ttf` and the repository's IBM Plex Sans).
@@ -2247,6 +2272,14 @@ builds a `KeystrokeEvent` itself fills them.
 
 ## Known gaps
 
+- Decorations: `paint_line` ends an underline or strikethrough still open
+  after a line's last glyph at the first row's offset plus the line's
+  width, as upstream does. In a wrapped line aligned right or centered, one
+  reaching the end of a last row narrower or wider than the first is drawn
+  to the wrong x (read from the code, not seen on screen: a link underlined
+  under the pointer at the start of a wrapped Persian paragraph's last row
+  would show it). The fix would be the background's
+  (`bisim::decorations::last_row_end_x`).
 - Keystroke details: only Windows names a physical key, and only the
   number pad's keys and the three lock keys. Asked for, a lock key's
   key-down has no key-up; Ctrl and Pause is Windows' Break (`VK_CANCEL`),

@@ -1,5 +1,6 @@
 mod anchored;
 mod bidi;
+mod decorations;
 mod deferred;
 mod direction;
 mod frame_clock;

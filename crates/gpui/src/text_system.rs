@@ -759,7 +759,10 @@ impl WindowTextSystem {
                 let font_id = self.resolve_font(&run.font);
                 if let Some(font_run) = font_runs.last_mut()
                     && font_id == font_run.font_id
-                    && !decoration_changed
+                    && !crate::bisim::decorations::splits_font_run(
+                        decoration_changed,
+                        &decoration_runs,
+                    )
                 {
                     font_run.len += run_len_within_line;
                 } else {
