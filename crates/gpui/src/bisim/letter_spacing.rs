@@ -68,12 +68,13 @@ impl Font {
         if !em.is_finite() {
             return self;
         }
+        let look = crate::bisim::run_size::family_look(&self.family);
         let (family, scale, _) = crate::bisim::run_size::family_variant(&self.family).unwrap_or((
             self.family.clone(),
             1.0,
             0.0,
         ));
-        self.family = crate::bisim::run_size::variant_family(family, scale, em);
+        self.family = crate::bisim::run_size::variant_family(family, scale, em, look);
         self
     }
 }

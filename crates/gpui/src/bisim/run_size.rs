@@ -35,6 +35,13 @@
 //! without it and spaces the glyphs it returns, and every other method
 //! answers for the face (at its scale) alone, except `advance`, which adds
 //! the spacing to each glyph's advance as CSS does.
+//!
+//! It carries a run's chip too ([`Font::chip`], `bisim::chips`): a family
+//! names a chip's look, and an id a chip (that look on a face at a scale,
+//! the chip's own font) and, on a shaped line, which glyphs it holds and
+//! which are its padding. Ids with a chip have [`CHIP_BIT`] set, so a line is
+//! seen to hold chips without the registry. The platform never sees a chip
+//! either: every method answers for the face at its scale.
 
 use crate::{
     Bounds, DefiniteLength, DevicePixels, Font, FontId, FontMetrics, FontRun, GlyphId, Hsla,
@@ -60,20 +67,54 @@ const SIZED: usize = 1 << 30;
 /// The smallest and largest scale a run may take.
 const SCALES: std::ops::RangeInclusive<f32> = 0.05..=20.0;
 
+/// Set in the id of a variant with a chip (`bisim::chips`): its index into
+/// the registry is below it.
+pub(crate) const CHIP_BIT: usize = 1 << 29;
+
+/// What a sized id stands for besides its face.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Variant {
+    pub(crate) scale: f32,
+    /// Letter spacing in ems.
+    pub(crate) spacing: f32,
+    /// The chip (`bisim::chips::Chip`, its number plus one), or 0.
+    pub(crate) chip: u32,
+    /// Which of a chip's paddings a glyph is (`bisim::chips`).
+    pub(crate) pad: u8,
+}
+
+impl Variant {
+    pub(crate) const PLAIN: Variant = Variant {
+        scale: 1.0,
+        spacing: 0.0,
+        chip: 0,
+        pad: 0,
+    };
+
+    fn key(&self) -> (u32, u32, u32, u8) {
+        (
+            self.scale.to_bits(),
+            self.spacing.to_bits(),
+            self.chip,
+            self.pad,
+        )
+    }
+}
+
 #[derive(Default)]
 struct Registry {
-    /// Each sized id's face, scale and letter spacing (in ems), by
-    /// `id - SIZED`.
-    sized: Vec<(FontId, f32, f32)>,
-    /// The sized id of a face at a scale and a spacing (as `f32` bits).
-    ids: FxHashMap<(FontId, u32, u32), FontId>,
-    /// The families [`Font::size_adjust`] and [`Font::letter_spacing`] made:
-    /// each names a family at a scale and a spacing.
-    families: FxHashMap<SharedString, (SharedString, f32, f32)>,
-    /// The family made for a family at a scale and a spacing, so an app
-    /// sizing or spacing its runs on every frame finds it without making its
-    /// name again.
-    aliases: FxHashMap<(SharedString, u32, u32), SharedString>,
+    /// Each sized id's face and variant, by its index (`index`).
+    sized: Vec<(FontId, Variant)>,
+    /// The sized id of a face in a variant (its `key`).
+    ids: FxHashMap<(FontId, (u32, u32, u32, u8)), FontId>,
+    /// The families [`Font::size_adjust`], [`Font::letter_spacing`] and
+    /// [`Font::chip`] made: each names a family at a scale and a spacing,
+    /// with a chip's look (`bisim::chips`, its number plus one, or 0).
+    families: FxHashMap<SharedString, (SharedString, f32, f32, u32)>,
+    /// The family made for a family at a scale, a spacing and a look, so an
+    /// app sizing, spacing or chipping its runs on every frame finds it
+    /// without making its name again.
+    aliases: FxHashMap<(SharedString, u32, u32, u32), SharedString>,
 }
 
 static REGISTRY: LazyLock<RwLock<Registry>> = LazyLock::new(RwLock::default);
@@ -106,24 +147,31 @@ impl Font {
         if !scale.is_finite() {
             return self;
         }
+        let look = family_look(&self.family);
         let (family, own, spacing) =
             family_variant(&self.family).unwrap_or((self.family.clone(), 1.0, 0.0));
         let scale = (own * scale).clamp(*SCALES.start(), *SCALES.end());
-        self.family = variant_family(family, scale, spacing);
+        self.family = variant_family(family, scale, spacing, look);
         self
     }
 }
 
-/// The family that stands for `family` at `scale` and a letter spacing of
-/// `spacing` ems, made the first time it is asked for: `family` itself at a
-/// scale of 1 with no spacing.
-pub(crate) fn variant_family(family: SharedString, scale: f32, spacing: f32) -> SharedString {
+/// The family that stands for `family` at `scale`, a letter spacing of
+/// `spacing` ems and a chip's look `look` (`bisim::chips`, its number plus
+/// one, or 0), made the first time it is asked for: `family` itself at a
+/// scale of 1 with no spacing and no look.
+pub(crate) fn variant_family(
+    family: SharedString,
+    scale: f32,
+    spacing: f32,
+    look: u32,
+) -> SharedString {
     // -0.0 is no spacing too, and must not make a family of its own.
     let spacing = if spacing == 0.0 { 0.0 } else { spacing };
-    if scale == 1.0 && spacing == 0.0 {
+    if scale == 1.0 && spacing == 0.0 && look == 0 {
         return family;
     }
-    let key = (family, scale.to_bits(), spacing.to_bits());
+    let key = (family, scale.to_bits(), spacing.to_bits(), look);
     if let Some(alias) = REGISTRY.read().aliases.get(&key) {
         return alias.clone();
     }
@@ -134,20 +182,37 @@ pub(crate) fn variant_family(family: SharedString, scale: f32, spacing: f32) -> 
     if spacing != 0.0 {
         name.push_str(&format!(" \u{2194}{spacing}em"));
     }
+    if look != 0 {
+        name.push_str(&format!(" \u{25a2}{look}"));
+    }
     let alias = SharedString::from(name);
     let mut registry = REGISTRY.write();
     registry
         .families
-        .insert(alias.clone(), (key.0.clone(), scale, spacing));
+        .insert(alias.clone(), (key.0.clone(), scale, spacing, look));
     registry.aliases.insert(key, alias.clone());
     LARGEST.fetch_max(scale.to_bits(), Ordering::Relaxed);
     alias
 }
 
-/// The family a sized or spaced family stands for, its scale and its
-/// letter spacing in ems.
+/// The family a sized, spaced or chipped family stands for, its scale and
+/// its letter spacing in ems.
 pub(crate) fn family_variant(family: &SharedString) -> Option<(SharedString, f32, f32)> {
-    REGISTRY.read().families.get(family).cloned()
+    REGISTRY
+        .read()
+        .families
+        .get(family)
+        .map(|(family, scale, spacing, _)| (family.clone(), *scale, *spacing))
+}
+
+/// The chip's look a family carries (`bisim::chips`, its number plus one),
+/// or 0.
+pub(crate) fn family_look(family: &SharedString) -> u32 {
+    REGISTRY
+        .read()
+        .families
+        .get(family)
+        .map_or(0, |(_, _, _, look)| *look)
 }
 
 /// The family a sized family stands for, and its scale.
@@ -163,7 +228,23 @@ fn sized_id(face: FontId, scale: f32) -> FontId {
 /// The sized id of `face` at `scale` with a letter spacing of `spacing` ems,
 /// made the first time it is asked for.
 pub(crate) fn variant_id(face: FontId, scale: f32, spacing: f32) -> FontId {
-    let key = (face, scale.to_bits(), spacing.to_bits());
+    variant_id_of(
+        face,
+        Variant {
+            scale,
+            spacing,
+            ..Variant::PLAIN
+        },
+    )
+}
+
+/// The sized id of `face` in `variant`, made the first time it is asked
+/// for; `face` itself for a plain variant.
+pub(crate) fn variant_id_of(face: FontId, variant: Variant) -> FontId {
+    if variant == Variant::PLAIN {
+        return face;
+    }
+    let key = (face, variant.key());
     if let Some(id) = REGISTRY.read().ids.get(&key) {
         return *id;
     }
@@ -171,24 +252,42 @@ pub(crate) fn variant_id(face: FontId, scale: f32, spacing: f32) -> FontId {
     if let Some(id) = registry.ids.get(&key) {
         return *id;
     }
-    let id = FontId(SIZED + registry.sized.len());
-    registry.sized.push((face, scale, spacing));
+    let chip = if variant.chip != 0 { CHIP_BIT } else { 0 };
+    let id = FontId(SIZED + chip + registry.sized.len());
+    registry.sized.push((face, variant));
     registry.ids.insert(key, id);
     id
+}
+
+/// Where a sized id's face and variant are kept.
+fn index(font_id: FontId) -> Option<usize> {
+    (font_id.0 >= SIZED).then(|| (font_id.0 - SIZED) & (CHIP_BIT - 1))
+}
+
+/// The face and variant a sized id stands for: the face itself, plain, for
+/// any other id.
+pub(crate) fn face_variant(font_id: FontId) -> (FontId, Variant) {
+    index(font_id)
+        .and_then(|index| REGISTRY.read().sized.get(index).copied())
+        .unwrap_or((font_id, Variant::PLAIN))
+}
+
+/// Whether `font_id` stands for a face with a chip (`bisim::chips`),
+/// read without the registry.
+pub(crate) fn has_chip(font_id: FontId) -> bool {
+    font_id.0 >= SIZED && (font_id.0 - SIZED) & CHIP_BIT != 0
 }
 
 /// The face and scale a sized font id stands for, or `None` for any other id.
 /// For platform text systems whose `layout_line` sizes runs
 /// ([`PlatformTextSystem::bisim_sizes_runs`]).
 pub fn sized_face(font_id: FontId) -> Option<(FontId, f32)> {
-    if font_id.0 < SIZED {
-        return None;
-    }
+    let index = index(font_id)?;
     REGISTRY
         .read()
         .sized
-        .get(font_id.0 - SIZED)
-        .map(|(face, scale, _)| (*face, *scale))
+        .get(index)
+        .map(|(face, variant)| (*face, variant.scale))
 }
 
 /// `font_id`'s face: itself, or the face a sized id stands for.
@@ -203,27 +302,23 @@ pub(crate) fn scale(font_id: FontId) -> f32 {
 
 /// `font_id`'s letter spacing in ems: 0, or the spacing of a sized id.
 pub(crate) fn spacing(font_id: FontId) -> f32 {
-    if font_id.0 < SIZED {
-        return 0.0;
-    }
-    REGISTRY
-        .read()
-        .sized
-        .get(font_id.0 - SIZED)
-        .map_or(0.0, |(_, _, spacing)| *spacing)
+    face_variant(font_id).1.spacing
 }
 
-/// `font_id` without its letter spacing: its face, or its face at its
-/// scale.
+/// `font_id` as the platform lays it out: without its letter spacing or its
+/// chip, its face or its face at its scale.
 fn unspaced(font_id: FontId) -> FontId {
-    if spacing(font_id) == 0.0 {
+    let (face, variant) = face_variant(font_id);
+    if variant.spacing == 0.0 && variant.chip == 0 {
         return font_id;
     }
-    match sized_face(font_id) {
-        Some((face, scale)) if scale != 1.0 => sized_id(face, scale),
-        Some((face, _)) => face,
-        None => font_id,
-    }
+    variant_id_of(
+        face,
+        Variant {
+            scale: variant.scale,
+            ..Variant::PLAIN
+        },
+    )
 }
 
 /// A text element's line height, grown for a run sized up: a relative line
@@ -335,7 +430,17 @@ impl PlatformTextSystem for SizedFonts {
                     features,
                     ..descriptor.clone()
                 })?;
-                Ok(variant_id(face, scale, spacing))
+                let look = family_look(&descriptor.family);
+                let chip = crate::bisim::chips::chip_of(look, face, scale);
+                Ok(variant_id_of(
+                    face,
+                    Variant {
+                        scale,
+                        spacing,
+                        chip,
+                        pad: 0,
+                    },
+                ))
             }
             None => self.platform.font_id(descriptor),
         }
@@ -420,7 +525,10 @@ impl PlatformTextSystem for SizedFonts {
     }
 
     fn layout_line(&self, text: &str, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
-        if runs.iter().all(|run| spacing(run.font_id) == 0.0) {
+        if runs.iter().all(|run| {
+            let variant = face_variant(run.font_id).1;
+            variant.spacing == 0.0 && variant.chip == 0
+        }) {
             return self.layout_sized(text, font_size, runs);
         }
         let unspaced = runs
@@ -431,7 +539,9 @@ impl PlatformTextSystem for SizedFonts {
             })
             .collect::<SmallVec<[FontRun; 8]>>();
         let mut layout = self.layout_sized(text, font_size, &unspaced);
-        crate::bisim::letter_spacing::space(&mut layout, text, font_size, runs);
+        if runs.iter().any(|run| spacing(run.font_id) != 0.0) {
+            crate::bisim::letter_spacing::space(&mut layout, text, font_size, runs);
+        }
         layout
     }
 

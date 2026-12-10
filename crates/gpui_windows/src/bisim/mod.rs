@@ -15,6 +15,8 @@
 //! Everything Bisim changes in gpui-fast is listed in `docs/bisim.md`.
 
 pub(crate) mod app_fonts;
+#[cfg(test)]
+mod chips;
 pub(crate) mod glass;
 pub(crate) mod keys;
 #[cfg(test)]

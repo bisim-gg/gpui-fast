@@ -1,6 +1,7 @@
 //! Everything Bisim adds to gpui-fast lives under this module: right-to-left
 //! text and layout (Persian), the glass material (`glass`), run sizes
-//! (`run_size`) and letter spacing (`letter_spacing`), where a tooltip
+//! (`run_size`), letter spacing (`letter_spacing`) and a run drawn on a box
+//! of its own (`chips`), where a tooltip
 //! stands (`tooltip`) and the smooth wheel (`smooth_scroll`), which glides
 //! on Bisim Glide (`glide`), sampled when each frame will be on screen
 //! (`frame_clock`), the performance monitor's core (`monitor`, exported as
@@ -16,6 +17,7 @@
 //! Every upstream file Bisim changes, and why, is listed in `docs/bisim.md`.
 
 pub(crate) mod bidi;
+pub(crate) mod chips;
 pub(crate) mod decorations;
 pub(crate) mod direction;
 pub(crate) mod drag_select;
