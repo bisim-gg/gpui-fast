@@ -181,4 +181,53 @@ mod tests {
         ));
         Ok(())
     }
+
+    /// A mention isolated after a space, as Bisim's app writes it, wrapped
+    /// on DirectWrite: the isolate's marks get no glyph, and the row still
+    /// breaks between "with" and the mention, as the web breaks it, with or
+    /// without its chip (`bisim::bidi::breaks_before_controls`).
+    #[test]
+    fn a_row_breaks_before_an_isolated_mention() -> Result<()> {
+        let Some(text_system) = app_text_system()? else {
+            return Ok(());
+        };
+        let text = "aaa with \u{2068}@Designers\u{2069} at";
+        let start = text.find('\u{2068}').unwrap();
+        let end = text.find('\u{2069}').unwrap() + '\u{2069}'.len_utf8();
+        let at = start + '\u{2068}'.len_utf8();
+        for chip in [None, Some(mention())] {
+            let chip_font = || match chip {
+                Some(chip) => font("Inter").chip(chip),
+                None => font("Inter"),
+            };
+            let line = shape(&text_system, text, start..end, chip_font());
+            // No glyph stands for the isolate's marks.
+            let glyphs = line
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index))
+                .collect::<Vec<_>>();
+            assert!(!glyphs.contains(&start), "{glyphs:?}");
+            let runs = [
+                run(start, font("Inter")),
+                run(end - start, chip_font()),
+                run(text.len() - end, font("Inter")),
+            ];
+            // Too narrow for "aaa with @Designers", wide enough for "aaa with ".
+            let width = line.x_for_index(at).as_f32() + 20.;
+            let wrapped = text_system.shape_text(
+                SharedString::from(text.to_string()),
+                px(15.),
+                &runs,
+                Some(px(width)),
+                None,
+            )?;
+            let line = &wrapped[0];
+            let first = line.wrap_boundaries().first().map(|wrap| {
+                line.unwrapped_layout.runs[wrap.run_ix].glyphs[wrap.glyph_ix].index
+            });
+            assert_eq!(first, Some(at), "{chip:?}");
+        }
+        Ok(())
+    }
 }

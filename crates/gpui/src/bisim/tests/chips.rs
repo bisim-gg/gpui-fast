@@ -639,3 +639,127 @@ fn a_chip_keeps_a_size_and_a_spacing_given_before_or_after_it() {
     assert_eq!(other.family, crate::font("Inter").chip(mention()).family);
     assert_ne!(other.family, crate::font("Inter").family);
 }
+
+/// The glyphs of `layout` as `(byte index, x)`, left to right, in face 0,
+/// skipping the bytes of `skip` (characters a shaper gives no glyph).
+fn glyphs_skipping(text: &str, skip: &[usize]) -> Vec<(usize, f32)> {
+    text.char_indices()
+        .map(|(index, _)| index)
+        .filter(|index| !skip.contains(index))
+        .enumerate()
+        .map(|(ix, index)| (index, ix as f32 * 10.))
+        .collect()
+}
+
+/// A time as the web draws it: an inline block, kept whole.
+fn time() -> TextChip {
+    TextChip {
+        padding_x: px(4.),
+        padding_y: px(1.),
+        inline_block: true,
+        nowrap: false,
+        ..code()
+    }
+}
+
+#[test]
+fn a_row_breaks_before_the_isolate_a_mention_opens_after_a_space() {
+    // "ab with @cd e", the mention isolated: the isolate's marks (bytes 8 and 14) have no
+    // glyph, as DirectWrite shapes them, so the break before the mention
+    // starts no cluster. Upstream's wrap dropped it, and "with" went to the
+    // next row with the mention; the web breaks between them.
+    let text = "ab with \u{2068}@cd\u{2069} e";
+    let (open, close) = (8, 14);
+    for chip in [None, Some(mention()), Some(time())] {
+        let mut line = layout(text, &glyphs_skipping(text, &[open, close]));
+        if let Some(chip) = chip {
+            let chip = chipped(FontId(0), 1.0, chip);
+            lay_out(
+                &mut line,
+                text,
+                &runs(&[(open, FontId(0)), (close + 3 - open, chip), (text.len() - close - 3, FontId(0))]),
+                &NoopTextSystem::new(),
+            );
+        }
+        // Narrower than "ab with @cd", wider than "ab with ".
+        let wraps = line.compute_wrap_boundaries(text, px(90.), None, &mut Default::default());
+        let first = wraps.first().map(|wrap| line.runs[wrap.run_ix].glyphs[wrap.glyph_ix].index);
+        assert_eq!(first, Some(11), "{chip:?}");
+        if chip.is_some() {
+            // The row begins with the chip's padding.
+            let wrap = wraps[0];
+            let (_, pad) = chip_and_padding(line.runs[wrap.run_ix].font_id);
+            assert_eq!(pad, LEFT, "{chip:?}");
+        }
+    }
+    // Only a break before such marks comes back: one before a character the
+    // shaper merged into the cluster before it stays dropped.
+    use crate::bisim::bidi::breaks_before_controls;
+    let text = "ab \u{2068}cd\u{2069} e";
+    let mut breaks = vec![12];
+    breaks_before_controls(text, &|index| ![3, 8].contains(&index), &mut breaks);
+    assert_eq!(breaks, vec![3, 12]);
+    let mut breaks = vec![];
+    breaks_before_controls("ab cd \u{2068}e", &|index| index != 3, &mut breaks);
+    assert_eq!(breaks, Vec::<usize>::new());
+}
+
+#[test]
+fn a_right_to_left_row_breaks_before_the_isolate_a_mention_opens() {
+    // "אב גד @cd הו", the mention isolated, right to left, the mention on a chip: wrapped in
+    // logical order, the second row begins with the mention, not "גד".
+    let text = "אב גד \u{2068}@cd\u{2069} הו";
+    let (open, close) = (10, 16);
+    // Visually: ו ה ' ' @ c d ' ' ד ג ' ' ב א, the isolate's marks unshaped.
+    let visual = [22, 20, 19, 13, 14, 15, 9, 7, 5, 4, 2, 0];
+    let mut line = layout(
+        text,
+        &visual
+            .iter()
+            .enumerate()
+            .map(|(ix, &index)| (index, ix as f32 * 10.))
+            .collect::<Vec<_>>(),
+    );
+    lay_out(
+        &mut line,
+        text,
+        &runs(&[
+            (open, FontId(0)),
+            (close + 3 - open, chipped(FontId(0), 1.0, mention())),
+            (text.len() - close - 3, FontId(0)),
+        ]),
+        &NoopTextSystem::new(),
+    );
+    let unwrapped = Arc::new(line);
+    let wraps = unwrapped.compute_wrap_boundaries(text, px(70.), None, &mut Default::default());
+    let wrapped = wrap_logically(
+        Arc::new(WrappedLineLayout {
+            unwrapped_layout: unwrapped,
+            wrap_boundaries: wraps,
+            wrap_width: Some(px(70.)),
+        }),
+        text,
+        None,
+    );
+    let line = &wrapped.unwrapped_layout;
+    let mut rows = vec![Vec::new()];
+    let mut wraps = wrapped.wrap_boundaries.iter().peekable();
+    for (run_ix, run) in line.runs.iter().enumerate() {
+        for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
+            if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
+                wraps.next();
+                rows.push(Vec::new());
+            }
+            rows.last_mut().unwrap().push(glyph.index);
+        }
+    }
+    for row in &mut rows {
+        row.sort_unstable();
+    }
+    // Every glyph placed once, the chip's padding (on '@', 13) with it.
+    assert_eq!(
+        rows,
+        vec![vec![0, 2, 4, 5, 7, 9], vec![13, 13, 14, 15, 19, 20, 22]],
+        "{rows:?}"
+    );
+}

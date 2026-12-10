@@ -135,6 +135,18 @@ prints Persian test strings, which the console's code page cannot.
   unwrapped layout with a wrap boundary at each row's first glyph, so
   painting, measuring and hit-testing row by row work unchanged. (#57239 kept
   upstream's visual wrapping; its test put byte 0 on the second row.)
+- **A break before an isolate** (`bisim::bidi::breaks_before_controls`,
+  ours, 2026-12-10): a shaper gives bidi formatting characters (isolates,
+  embeddings, marks) no glyph, and upstream's wrap keeps only the break
+  opportunities a glyph starts at, as a break inside a cluster must not
+  split it. The break before the isolate a name opens after a space
+  (`with \u{2068}@Sara\u{2069}`, as Bisim's app writes a mention or a time)
+  was dropped with them, so the word before the name went to the next row
+  with it, where the web breaks between them. Both wraps (upstream's
+  `compute_wrap_boundaries`, a hook, and the logical rows above) now keep a
+  break from which only such characters lead to the next glyph; any other
+  break a glyph does not start stays dropped. A text without one is not
+  looked at again.
 - **Decorations** (Zed PR #57240, closed unmerged upstream): underline,
   strikethrough, background and text color are looked up by each glyph's byte
   index instead of walking the decoration runs in glyph order. Bisim kept the
@@ -410,6 +422,7 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/text_system/line_layout.rs` | #67281's `LineLayout::split_at` partition; hooks: `layout_line` shapes through `bisim::bidi::shape_line`, `layout_wrapped_line` passes the result through `bisim::bidi::wrap_logically`, and both first hand a line with a forced direction to `bisim::bidi::forced_line` / `forced_wrapped`; `apply_force_width_to_layout` is `pub(crate)` | base direction, logical wrapping, forced direction |
 | `crates/gpui/src/text_system/line.rs`, chips | the three `has_background` early returns and `paint_line_background`'s also go on for a line holding a chip (`bisim::chips::in_layout`), and `paint_line_background` paints its chips first (`bisim::chips::paint`, two lines) | a chip's box, under a selection's background ([Chips](#chips)) |
 | `crates/gpui/src/text_system/line_layout.rs`, chips | `compute_wrap_boundaries` drops the break opportunities inside a chip kept whole (`bisim::chips::keep_breaks`, one line) | a mention and a time never cut ([Chips](#chips)) |
+| `crates/gpui/src/text_system/line_layout.rs`, a break before an isolate | `compute_wrap_boundaries` gives back the break opportunities before bidi formatting characters, which have no glyph (`bisim::bidi::breaks_before_controls`, two lines) | the word before a mention stays on its row, as the web breaks it |
 | `crates/gpui/src/text_system/line.rs` | #67281's test; `paint_line` and `paint_line_background` decorate by glyph index (#57240, an in-place rewrite of their decoration code); `ShapedLine::split_at` splits through `bisim::bidi::split_layout`; four one-line hooks resolve the alignment through `bisim::direction::line_align`, handing it the `App` for the `TextStart` global; `paint_line_background` ends the background still open after the last glyph at `bisim::decorations::last_row_end_x` (one call in place of upstream's six lines) | decorations and alignment; a background at the end of an aligned row is painted |
 | `crates/gpui/src/text_system.rs`, backgrounds | `shape_text` asks `bisim::decorations::splits_font_run` whether a new decoration run begins a font run, in place of `!decoration_changed` | a background alone does not split shaping |
 | `crates/gpui/src/style.rs` | `Style::direction`, `TextStyle::direction` and `TextStyle::text_direction`, with their defaults | direction, inherited through the text style |
@@ -493,8 +506,8 @@ dependency takes the workspace's features, which already include
   wrapping.
 - `line.rs` and `line_layout.rs`, chips: keep `bisim::chips::paint` first in
   `paint_line_background`'s layer, the early returns going on for a line
-  with a chip, and `keep_breaks` right after `compute_wrap_boundaries`
-  collects its break opportunities.
+  with a chip, and `breaks_before_controls` then `keep_breaks` right after
+  `compute_wrap_boundaries` collects its break opportunities.
 - `window.rs`, `paint_deferred_draws`: this branch puts a deferred draw's
   text style stack back for its paint (`bisim::direction::enter_deferred_paint`),
   as upstream does for its prepaint only. So whatever a deferred element reads
@@ -2237,11 +2250,14 @@ Bisim's app with posted messages (its README).
   row with its padding and ending one with its gap, a right-to-left row
   beginning with a chip ending at its right edge, a chip kept whole taking
   no break inside, its box from the content area or the line box, painted
-  without a run background and under a selection, and laid out in a text
-  element) and `cargo test -p gpui_windows --lib bisim::chips`, on
-  DirectWrite with the app's fonts (inline code in Consolas padded at both
-  ends; a channel mention isolated in a Persian line padded outside its
-  ends, a selection of it covering its box).
+  without a run background and under a selection, laid out in a text
+  element, and a row breaking before the isolate a mention opens after a
+  space, left to right with and without a chip and in a right-to-left
+  line's logical rows) and `cargo test -p gpui_windows --lib bisim::chips`,
+  on DirectWrite with the app's fonts (inline code in Consolas padded at
+  both ends; a channel mention isolated in a Persian line padded outside
+  its ends, a selection of it covering its box; a row breaking before an
+  isolated mention, whose marks DirectWrite gives no glyph).
 - Letter spacing: `cargo test -p gpui --features test-support --lib
   letter_spacing` (the family a spaced font names, spacing and sizing in
   either order, ligatures off unless set, which characters take spacing as
