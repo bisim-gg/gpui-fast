@@ -8,8 +8,9 @@
 //! `gpui::bisim_monitor`), what a keystroke event tells of its key press
 //! (`keys`, exported as `gpui::bisim_keys`), and the pointer leaving a
 //! window (`pointer`, exported as `gpui::bisim_pointer`), pixel snapping
-//! as a browser snaps (`snap`), and pictures of more than one frame woken
-//! at their own pace (`moving_image`).
+//! as a browser snaps (`snap`), pictures of more than one frame woken
+//! at their own pace (`moving_image`), and a system notification's picture
+//! and whether it stays (`toast`, exported as `gpui::bisim_toast`).
 //!
 //! gpui-fast is a fork of Zed's GPUI that keeps merging upstream; Bisim's
 //! fork keeps merging gpui-fast the same way. So this module follows
@@ -38,6 +39,7 @@ pub(crate) mod smooth_scroll;
 pub(crate) mod snap;
 pub(crate) mod text_direction;
 pub(crate) mod text_hit;
+pub mod toast;
 pub(crate) mod tooltip;
 
 #[cfg(test)]

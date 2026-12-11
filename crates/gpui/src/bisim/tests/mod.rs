@@ -21,4 +21,5 @@ mod smooth_scroll_window;
 mod snap;
 mod text_direction;
 mod text_hit;
+mod toast;
 mod tooltip;

@@ -332,6 +332,14 @@ prints Persian test strings, which the console's code page cannot.
   layout. The view is rendered about ten times a second for a GIF of
   100 ms frames, not at the display's rate, and a list or a scrolling div
   showing one keeps its scroll layer. See [Moving pictures](#moving-pictures).
+- **A notification's picture, and one that stays** (`bisim::toast`, ours,
+  exported as `gpui::bisim_toast`, 2026-12-10): an app shows a system
+  notification inside `with_look` with a picture from the disk (drawn
+  beside the text, cut to a circle if asked) and whether it stays on screen
+  until acted on (the web's `requireInteraction`); on Windows the toast gets
+  the picture as its app logo and a reminder's scenario with Windows' own
+  Dismiss. Upstream's `SystemNotification` is untouched. See
+  [Toast pictures and staying toasts](#toast-pictures-and-staying-toasts).
 
 ## New public API
 
@@ -415,6 +423,10 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
   `set_posted_input` (off by default) and, hidden from the docs, for
   platform crates, `posted_input`. See
   [The pointer leaving a window](#the-pointer-leaving-a-window).
+- The module `gpui::bisim_toast` (`bisim::toast`, 2026-12-10): `ToastLook`
+  (`picture`, `round`, `stays`) and `with_look` and, hidden from the docs,
+  for platform crates, `current`. See
+  [Toast pictures and staying toasts](#toast-pictures-and-staying-toasts).
 
 `LineLayout`, `ShapedRun` and `ShapedGlyph` keep upstream's fields: GPUI Kit
 builds them with exhaustive struct literals (`tab_stops.rs`, `inline.rs`), so
@@ -498,16 +510,18 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/fast/layout.rs`, `fast/text.rs`, `fast/layers/paint.rs`, pixel snapping | the root's stretched size is `bisim::snap::length`; a text's line height is `bisim::snap::unsnapped`; `snap_offset` rounds through `bisim::snap::device` | the same, and scroll layers snap a scroll offset as `pixel_snap` does |
 | `crates/gpui/src/text_system/line.rs`, a selection over a chip | `paint_line_background` takes the line's `bisim::chips::cuts` and paints each band through `bisim::chips::paint_band` (one line, and three in place of `window.paint_quad`) | a selection leaves a chip's padding out ([Chips](#chips)) |
 | `crates/gpui/src/elements/img.rs`, moving pictures | `ImgState::bisim_wake` (`bisim::moving_image::FrameWake`) and its initial value; the frame's time read from `bisim::moving_image::now` (the executor's clock) in place of `Instant::now()`; upstream's `request_animation_frame` while the picture has more than one frame replaced by `bisim::moving_image::wake` (five lines in place of six) | the view holding a moving picture is woken once a frame at the frame's delay, not on every frame the display shows, and a scroll container around it keeps its layer ([Moving pictures](#moving-pictures)) |
+| `crates/gpui/src/gpui.rs`, toasts | `pub use bisim::toast as bisim_toast;`, with a comment line, in a group of its own after upstream's exports (the `bisim` export group is at the file's 16-line hunk budget) | public API |
+| `crates/gpui_windows/src/system_notifications.rs` | `toast_document` calls `bisim::toast::dress` once, after the actions and before the `<audio>` (one line) | a toast takes the picture and the staying its app gave it ([Toast pictures and staying toasts](#toast-pictures-and-staying-toasts)) |
 | `Cargo.lock` | `unicode-bidi` for `gpui` | build |
 
 New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `chips.rs`, `decorations.rs`,
 `direction.rs`, `frame_clock.rs`, `glass.rs`, `glide.rs`, `keys.rs`, `letter_spacing.rs`,
 `line_notes.rs`, `monitor.rs`, `moving_image.rs`, `pointer.rs`, `reorder.rs`, `run_size.rs`, `smooth_scroll.rs`, `snap.rs`,
-`text_direction.rs`, `text_hit.rs`, `tooltip.rs`, `tests/`),
+`text_direction.rs`, `text_hit.rs`, `toast.rs`, `tooltip.rs`, `tests/`),
 `crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `chips.rs` (tests only), `glass/mod.rs`,
 `glass/glass.hlsl`, `glass/tests.rs`, `keys.rs`, `letter_spacing.rs` (tests only),
 `monitor.rs`, `monitor/tests.rs`, `pointer.rs`, `run_size.rs`, `shape.rs`,
-`wheel_settings.rs`),
+`toast.rs`, `wheel_settings.rs`),
 `crates/gpui/examples/bisim_rtl.rs`, `crates/gpui/examples/bisim_glass.rs`,
 `crates/gpui/examples/bisim_run_size.rs` and this page. No crate was added
 for glass, run sizes or letter spacing, nor for the frame clock: gpui's `windows`
@@ -2478,6 +2492,38 @@ upstream's request for an animation frame put back, six of the ten fail
 stays as it is: an animation frame asked for inside a container still
 makes it ineligible; `img` no longer asks for one.
 
+## Toast pictures and staying toasts
+
+(2026-12-10.) The web's notifications carry the sender's picture (`icon`)
+and a call's stays until the ring ends (`requireInteraction`). Upstream's
+`SystemNotification` has a tag, a title, a text and buttons only, and GPUI
+Kit builds one with an exhaustive literal (`component/src/notification.rs`),
+so a field would change upstream's type and break GPUI Kit's source. The look
+goes beside it, as a key-down's physical key does (`bisim_keys`):
+
+- **`gpui::bisim_toast`** (`bisim::toast`): `with_look(look, show)` holds a
+  `ToastLook` in a thread-local while `show` runs (the app's
+  `show_system_notification`, which builds the toast at once on Windows)
+  and puts back what was there before, also when `show` panics (a guard's
+  `Drop`); `current()` is what a platform reads. Nothing else changes: a
+  notification shown outside `with_look` is upstream's.
+- **On Windows** (`gpui_windows::bisim::toast::dress`, one call in
+  `toast_document`): a picture is an `<image placement="appLogoOverride">`
+  in the toast's binding, its `src` a `file:///` address of the path with
+  `\` as `/` and every byte but letters, digits, `-._~`, `/` and `:`
+  percent-encoded as UTF-8 (`file_uri`: a user's folder can be Persian or
+  have a space), with `hint-crop="circle"` when `round`. A look that
+  `stays` sets `scenario="reminder"` on `<toast>`, which Windows keeps on
+  screen until it is acted on, and, when the toast has no button of its
+  own, adds Windows' own Dismiss (`<action content="" arguments="dismiss"
+  activationType="system"/>`): Windows is believed to show a reminder with
+  no button as an ordinary toast (not confirmed). What a look adds is plain
+  data first (`parts`), so its rules are tested without Windows.
+- Not seen on screen: the picture drawn, its crop, the staying toast and its
+  Dismiss (the tests read the document back, not the toast Windows draws);
+  whether Windows takes a `file:///` address with a Persian folder was not
+  run, nor a WebP (Bisim's app hands it a PNG).
+
 ## Tests
 
 - `cargo test -p gpui --features test-support --lib bisim`: caret stops,
@@ -2876,6 +2922,14 @@ makes it ineligible; `img` no longer asks for one.
   not named; the three lock keys named, and only they made key-downs of.
   The key-downs themselves need a real window and a real key press: not
   run.
+- Toasts: `cargo test -p gpui --features test-support --lib
+  bisim::tests::toast`: no look outside `with_look`, the look inside it,
+  the outer one back after a nested call and after a panic inside it.
+  `cargo test -p gpui_windows --lib bisim::toast`: `file_uri` with a space
+  and a Persian folder; `parts` for a picture, a round one, a toast that
+  stays with and without buttons of its own, and no look; and `dress` on a
+  WinRT `XmlDocument` of the toast's shape, read back with `GetXml`: nothing
+  added without a look, the scenario, the picture and the Dismiss with one.
 
 ## Known gaps
 

@@ -180,6 +180,7 @@ fn toast_document(notification: &SystemNotification) -> windows::core::Result<Xm
             actions.AppendChild(&action_element)?;
         }
     }
+    crate::bisim::toast::dress(&document, &toast, &binding, !notification.actions.is_empty())?;
 
     let audio = document.CreateElement(h!("audio"))?;
     audio.SetAttribute(h!("silent"), h!("true"))?;
