@@ -19,6 +19,8 @@ pub(crate) mod app_fonts;
 #[cfg(test)]
 mod chips;
 pub(crate) mod glass;
+#[cfg(test)]
+mod kerning;
 pub(crate) mod keys;
 #[cfg(test)]
 mod letter_spacing;

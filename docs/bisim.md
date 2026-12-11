@@ -286,6 +286,17 @@ prints Persian test strings, which the console's code page cannot.
   address names it alone. Test: `a_kerned_persian_word_is_placed_as_harfbuzz_places_it`
   and `marks_are_placed_as_harfbuzz_places_them`, which read Vazirmatn from
   Bisim's app beside this repository (or `BISIM_FONTS_DIR`) and skip without it.
+- **Kerning on, as in Chrome** (`gpui_windows::bisim::kerning`, tests only;
+  2026-12-10): upstream hands DirectWrite the line's features as a list
+  (`liga`, `clig` and `calt` on, and a font's own), and a list without
+  `kern` laid Latin text out unkerned, every pair at its plain advances:
+  "Te", "Yo" and "rv" stood 1.9, 1.8 and -0.4 px off Chrome's at 24 px, and
+  an English line ran about 1 % wider than the web's (Bisim's Create Server
+  title, 355 px in Chrome, wrapped in its 360 px line). `kern` is now on with
+  the other three (one line in `apply_font_features`), and a font's
+  `FontFeatures` with `kern` 0 turns it off. Right-to-left runs are still
+  placed by HarfBuzz, which kerns by default too: the widths they are checked
+  against agree, so none falls back to DirectWrite's glyphs.
 - **The app's fonts as fallbacks** (`gpui_windows::bisim::app_fonts`, Windows
   only): DirectWrite draws a character the chosen font lacks in a fallback
   font, and upstream looks `Font::fallbacks` up among the system's fonts
@@ -472,6 +483,7 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/gpui.rs`, run sizes | `#[doc(hidden)] pub use` of `bisim::run_size::sized_face` as `bisim_sized_face` | for platform crates |
 | `crates/gpui_windows/src/direct_write.rs`, run sizes | `layout_line_without_separators` takes each run's face from `bisim::run_size::face`, its size from `bisim::run_size::size`, sizes the first run once the line's metrics are read (`size_first_run`) and raises them for a larger run (`grown_metrics`); `bisim_sizes_runs` is `true` | DirectWrite lays a run out in its own size |
 | `crates/gpui/Cargo.toml` | `unicode-bidi` dependency (already a workspace dependency of `gpui_wgpu`) | UAX #9 |
+| `crates/gpui_windows/src/direct_write.rs`, kerning | `apply_font_features` adds `kern` 1 beside `liga`, `clig` and `calt`, and takes a font's `kern` 0 as theirs (five lines) | Latin pairs kerned as Chrome kerns them ([What it does](#what-it-does)) |
 | `crates/gpui_windows/src/direct_write.rs`, `select_and_cache_font` | one line after the font is found: `bisim::app_fonts::with_app_fallbacks` | the app's fonts as fallbacks |
 | `crates/gpui_windows/src/direct_write.rs`, `RendererContext`, `DrawGlyphRun`, `layout_line_without_separators` | a field `rtl: bisim::shape::NotedRuns`; one line after a run's glyphs are pushed: `bisim::shape::note`; one line after `Draw`: `bisim::shape::reshape` | right-to-left runs placed by HarfBuzz |
 | `crates/gpui_windows/Cargo.toml` | `harfrust = "0.5"` | right-to-left runs placed by HarfBuzz |
@@ -521,7 +533,7 @@ New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `chips.rs`, `decoratio
 `line_notes.rs`, `monitor.rs`, `moving_image.rs`, `pointer.rs`, `reorder.rs`, `run_size.rs`, `smooth_scroll.rs`, `snap.rs`,
 `text_direction.rs`, `text_hit.rs`, `toast.rs`, `tooltip.rs`, `tests/`),
 `crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `chips.rs` (tests only), `glass/mod.rs`,
-`glass/glass.hlsl`, `glass/tests.rs`, `keys.rs`, `letter_spacing.rs` (tests only),
+`glass/glass.hlsl`, `glass/tests.rs`, `kerning.rs` (tests only), `keys.rs`, `letter_spacing.rs` (tests only),
 `monitor.rs`, `monitor/tests.rs`, `pointer.rs`, `run_size.rs`, `shape.rs`,
 `toast.rs`, `wheel_settings.rs`),
 `crates/gpui/examples/bisim_rtl.rs`, `crates/gpui/examples/bisim_glass.rs`,
@@ -2938,6 +2950,11 @@ goes beside it, as a key-down's physical key does (`bisim_keys`):
   not named; the three lock keys named, and only they made key-downs of.
   The key-downs themselves need a real window and a real key press: not
   run.
+- Kerning: `cargo test -p gpui_windows --lib bisim::kerning`: Inter's "Te"
+  (Bold and Regular), "Yo" and "rv" at 24 px kerned by what Chrome 158 gives
+  each pair, to 0.02 px, Create Server's English title as wide as Chrome's
+  to 0.5 px, and `kern` 0 keeping the plain advances; with Inter from Bisim's
+  app beside this repository (or `BISIM_FONTS_DIR`), skipped without it.
 - Toasts: `cargo test -p gpui --features test-support --lib
   bisim::tests::toast`: no look outside `with_look`, the look inside it,
   the outer one back after a nested call and after a panic inside it.
