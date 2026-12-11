@@ -65,6 +65,7 @@ pub(crate) struct DirectWriteState {
     font_to_font_id: HashMap<Font, FontId>,
     font_info_cache: HashMap<usize, FontId>,
     layout_line_scratch: Vec<u16>,
+    pub(crate) bisim_neutrals: crate::bisim::neutrals::NeutralFonts,
 }
 
 impl DirectWriteTextSystem {
@@ -116,6 +117,7 @@ impl DirectWriteTextSystem {
                 font_to_font_id: HashMap::default(),
                 font_info_cache: HashMap::default(),
                 layout_line_scratch: Vec::new(),
+                bisim_neutrals: Default::default(),
             }),
         })
     }
@@ -230,6 +232,9 @@ impl DirectWriteState {
             Some(font_id)
         };
 
+        let bisim_unmarked = crate::bisim::neutrals::unmarked(font);
+        let marked = font;
+        let font = bisim_unmarked.as_ref().unwrap_or(marked);
         let mut font_id = select_font(self, font);
         if font_id.is_none() {
             // try updating system fonts and reselect
@@ -247,7 +252,10 @@ impl DirectWriteState {
             font_id = select_font(self, font);
         };
         let font_id = font_id?;
-        self.font_to_font_id.insert(font.clone(), font_id);
+        if let Some(unmarked) = &bisim_unmarked {
+            crate::bisim::neutrals::note(self, font_id, unmarked);
+        }
+        self.font_to_font_id.insert(marked.clone(), font_id);
         Some(font_id)
     }
 
@@ -586,6 +594,7 @@ impl DirectWriteState {
 
                 break_ligatures = !break_ligatures;
             }
+            crate::bisim::neutrals::apply(&self.bisim_neutrals, &text_layout, text, font_runs, crate::bisim::run_size::face)?;
             let (ascent, descent) =
                 crate::bisim::run_size::grown_metrics(&text_layout, font_runs, ascent, descent)?;
 
@@ -827,7 +836,7 @@ impl DirectWriteState {
         Ok(union.unwrap_or_default())
     }
 
-    fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
+    pub(crate) fn glyph_for_char(&self, font_id: FontId, ch: char) -> Option<GlyphId> {
         let font_info = &self.fonts[font_id.0];
         let codepoints = ch as u32;
         let mut glyph_indices = 0u16;

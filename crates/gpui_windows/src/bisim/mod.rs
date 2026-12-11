@@ -12,7 +12,10 @@
 //! leaving a window is sent as `MouseExited` (`pointer`, for
 //! `gpui::bisim_pointer`). Letter spacing is checked against DirectWrite
 //! (`letter_spacing`, tests only). A toast takes the picture and the staying
-//! an app gave it (`toast`, for `gpui::bisim_toast`).
+//! an app gave it (`toast`, for `gpui::bisim_toast`). A family marked
+//! ` +rtl-neutrals` draws the spaces and punctuation of its right-to-left
+//! text in that text's font (`neutrals`). Kerning (`kerning`) and the
+//! underline's place (`underline`) are checked against Chrome's (tests only).
 //! Everything Bisim changes in gpui-fast is listed in `docs/bisim.md`.
 
 pub(crate) mod app_fonts;
@@ -25,6 +28,7 @@ pub(crate) mod keys;
 #[cfg(test)]
 mod letter_spacing;
 pub(crate) mod monitor;
+pub(crate) mod neutrals;
 pub(crate) mod pointer;
 pub(crate) mod run_size;
 pub(crate) mod shape;

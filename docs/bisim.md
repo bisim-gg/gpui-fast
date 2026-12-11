@@ -302,6 +302,26 @@ prints Persian test strings, which the console's code page cannot.
   again and notifies its view. One correction a frame, and none in the frame
   right after one, so a hover style that moves its element off the pointer
   settles as it painted instead of drawing at the display's rate.
+- **Spaces and punctuation in Persian text in its letters' font**
+  (`gpui_windows::bisim::neutrals`, Windows only, opt-in; 2026-12-10):
+  DirectWrite draws a character in the chosen font whenever that font has
+  it, so an app that names a Latin font and gets Persian from a fallback
+  (`app_fonts`) had a Persian sentence's spaces, full stops, guillemets and
+  ellipses in the Latin font. A browser does the same, but a Persian page
+  names its Persian font first. Inter's space is 3.94 px at 14 px where
+  Vazirmatn's is 3.77, so Bisim's Persian lines ran 0.5 to 1 % wider than
+  the web's and wrapped a word earlier. A family named with ` +rtl-neutrals`
+  after it (`"Inter +rtl-neutrals"`) is that family, and in its runs each
+  stretch of spaces and punctuation with an Arabic-script letter on either
+  side (bidi controls looked through) is set, before the line is drawn, to
+  the family the font's fallback draws an Arabic letter in (the first of
+  `app_fonts`' families covering it; nothing when the font has Arabic letters
+  itself, or the app loaded no font). Latin letters, digits and the spaces
+  between Latin words keep the font, and the line's height does not change
+  (the letters beside are that family already). The mark is part of the
+  font's identity, so every cache tells the two apart and an element turns
+  it on with `.font_family(..)`; the sentence, a stretch of one family now,
+  is still placed by HarfBuzz as one run.
 - **An underline 1 px under the baseline** (`underline_y_offset`,
   2026-12-10; checked by `gpui_windows::bisim::underline`): Chrome draws
   `text-underline-position: auto` the baseline and half the stroke under,
@@ -467,6 +487,12 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
   for platform crates, `current`. See
   [Toast pictures and staying toasts](#toast-pictures-and-staying-toasts).
 
+- A family name ending in ` +rtl-neutrals` (2026-12-10, Windows): the
+  family, with the spaces and punctuation of its right-to-left text drawn
+  in that text's font ([What it does](#what-it-does)). A string, not a
+  type: an element sets it with `.font_family(..)` and inherits it as any
+  family, and letter spacing and run sizes take it as any family.
+
 `LineLayout`, `ShapedRun` and `ShapedGlyph` keep upstream's fields: GPUI Kit
 builds them with exhaustive struct literals (`tab_stops.rs`, `inline.rs`), so
 a new field there would break it; what Bisim keeps about a line lives beside
@@ -512,6 +538,7 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/text_system.rs`, underlines | `underline_y_offset` is the baseline and 1 px, in place of 0.618 of the descent (one line, and its comment); `UNDERLINE_DESCENT_OFFSET_FACTOR` goes | an underline where Chrome draws it |
 | `crates/gpui/src/fast/pointer.rs` | `note_painted_hover` keeps the state layout read and, when the hover it paints differs, calls `settle` (new, with its per-window record of the frame that last asked) | an element laid out with the hover it is painted with, one frame after a view changes under a still pointer |
 | `crates/gpui/src/fast/tests/pointer.rs` | the gpui-kit#4072 test takes the frame asked for in place of its own `window.refresh()`; `hover_after_a_view_change` | the same |
+| `crates/gpui_windows/src/direct_write.rs`, spaces in Persian text | `DirectWriteState::bisim_neutrals` (`bisim::neutrals::NeutralFonts`) and its initial value; `select_and_cache_font` selects a family marked ` +rtl-neutrals` as the family without the mark (`bisim::neutrals::unmarked`), notes it (`bisim::neutrals::note`) and keeps the id under the marked font; `layout_line_without_separators` calls `bisim::neutrals::apply` once the runs are set (one line); `glyph_for_char` is `pub(crate)` | a right-to-left sentence's spaces and punctuation in its letters' font, for a family that asks |
 | `crates/gpui_windows/src/direct_write.rs`, kerning | `apply_font_features` adds `kern` 1 beside `liga`, `clig` and `calt`, and takes a font's `kern` 0 as theirs (five lines) | Latin pairs kerned as Chrome kerns them ([What it does](#what-it-does)) |
 | `crates/gpui_windows/src/direct_write.rs`, `select_and_cache_font` | one line after the font is found: `bisim::app_fonts::with_app_fallbacks` | the app's fonts as fallbacks |
 | `crates/gpui_windows/src/direct_write.rs`, `RendererContext`, `DrawGlyphRun`, `layout_line_without_separators` | a field `rtl: bisim::shape::NotedRuns`; one line after a run's glyphs are pushed: `bisim::shape::note`; one line after `Draw`: `bisim::shape::reshape` | right-to-left runs placed by HarfBuzz |
@@ -563,7 +590,7 @@ New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `chips.rs`, `decoratio
 `text_direction.rs`, `text_hit.rs`, `toast.rs`, `tooltip.rs`, `tests/`),
 `crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `chips.rs` (tests only), `glass/mod.rs`,
 `glass/glass.hlsl`, `glass/tests.rs`, `kerning.rs` (tests only), `keys.rs`, `letter_spacing.rs` (tests only),
-`monitor.rs`, `monitor/tests.rs`, `pointer.rs`, `run_size.rs`, `shape.rs`,
+`monitor.rs`, `monitor/tests.rs`, `neutrals.rs`, `pointer.rs`, `run_size.rs`, `shape.rs`,
 `toast.rs`, `underline.rs` (tests only), `wheel_settings.rs`),
 `crates/gpui/examples/bisim_rtl.rs`, `crates/gpui/examples/bisim_glass.rs`,
 `crates/gpui/examples/bisim_run_size.rs` and this page. No crate was added
@@ -2986,6 +3013,14 @@ goes beside it, as a key-down's physical key does (`bisim_keys`):
   muted in the frame asked for once it is not; a hover style that moves its
   element off the pointer corrected once, then at rest; the gpui-kit#4072
   overlay's row hovered in the frame asked for, without a refresh.
+- Spaces in Persian text: `cargo test -p gpui_windows --lib
+  bisim::neutrals`: the stretches found beside Persian letters (across a
+  bidi control, not between Latin words or digits); What's New's line at
+  14 px 279.88 px wide marked, as Chrome 158 lays it out in Vazirmatn, and
+  281.36 px plain, as Chrome with Inter named first; "در حال اتصال…" and
+  "در حال اتصال مجدد…" as wide as Chrome's to 0.1 px; the marked line's
+  glyphs where HarfBuzz places the whole sentence right to left; Latin lines
+  as wide marked as plain.
 - Underlines: `cargo test -p gpui_windows --lib bisim::underline`: a
   Persian and an English line of Inter (Persian from the app's Vazirmatn)
   at 14 px on a 20 px line underlined 1 px under the baseline, the Persian
