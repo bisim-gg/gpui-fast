@@ -309,12 +309,16 @@ prints Persian test strings, which the console's code page cannot.
   pixel, took part of the texel beyond its edge into its edge column: the
   neighbouring tile's (another picture, a mask) or, at the atlas's edge, the
   opposite edge's (the sampler wraps). A clear edge showed a faint 1 px line
-  of whatever lay beside it (Add Emoji's stage in the Persian interface, down
-  the dim at the picture's clear side), and an opaque edge could fade. Each
+  of whatever lay beside it (most likely the line Add Emoji's stage once
+  showed in the Persian interface, down the dim at the picture's clear side;
+  it was not caught again, as it needs a neighbour beside the tile), and an
+  opaque edge faded (Bisim's stage drawn larger: the picture's top and bottom
+  rows 98,80,11 where they are 125,102,10). Each
   picture's tile (`Polychrome`) is now allocated with a 1 px gutter that
   repeats its edge pixels, its bounds the picture's inside it, so sampling
   past the edge reads the edge again, as a browser clamps a picture to its
-  own edge. Glyph tiles keep upstream's packing (drawn on whole pixels at
+  own edge. Colour emoji glyphs are polychrome tiles and get the gutter too;
+  the other glyph tiles keep upstream's packing (drawn on whole pixels at
   their own size). Pictures are still uploaded and blended with straight
   alpha: a clear pixel's own colour still bleeds into a picture drawn at
   another size, unless the app gives clear pixels their neighbours' colour.
@@ -3049,7 +3053,9 @@ goes beside it, as a key-down's physical key does (`bisim_keys`):
   281.36 px plain, as Chrome with Inter named first; "در حال اتصال…" and
   "در حال اتصال مجدد…" as wide as Chrome's to 0.1 px; the marked line's
   glyphs where HarfBuzz places the whole sentence right to left; Latin lines
-  as wide marked as plain.
+  as wide marked as plain; the marked family spaced or sized still marked
+  (Latin as wide as plain Inter's in the same variant, the Persian line
+  narrower), and plain Inter shaped after it keeping Inter's spaces.
 - Underlines: `cargo test -p gpui_windows --lib bisim::underline`: a
   Persian and an English line of Inter (Persian from the app's Vazirmatn)
   at 14 px on a 20 px line underlined 1 px under the baseline, the Persian

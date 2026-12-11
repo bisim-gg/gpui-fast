@@ -50,7 +50,8 @@ mod tests {
             return Ok(());
         };
         let line_height = px(20.);
-        for text in ["رمز عبور را فراموش کرده‌اید؟", "Forgot your password?"] {
+        for text in ["رمز عبور را فراموش کرده‌اید؟", "Forgot your password?"]
+        {
             let run = TextRun {
                 len: text.len(),
                 font: font("Inter"),

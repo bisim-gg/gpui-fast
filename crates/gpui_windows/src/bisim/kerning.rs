@@ -91,14 +91,20 @@ mod tests {
             ("rv", regular(), 0.359),
         ] {
             let kerned = kern(&text_system, pair, 24., font);
-            assert!((kerned - chrome).abs() < 0.02, "{pair}: {kerned}, Chrome {chrome}");
+            assert!(
+                (kerned - chrome).abs() < 0.02,
+                "{pair}: {kerned}, Chrome {chrome}"
+            );
         }
         let title = width(&text_system, "Tell us more about your server", 24., bold());
         assert!((title - 355.23).abs() < 0.5, "the title: {title}");
         // The subtitle's first line in Chrome, 357.86 px in its 358 px box.
         let line = "Is your new server for just a few friends or a larger";
         let sub = width(&text_system, line, 15., regular());
-        assert!((sub - 357.86).abs() < 0.1, "the subtitle's first line: {sub}");
+        assert!(
+            (sub - 357.86).abs() < 0.1,
+            "the subtitle's first line: {sub}"
+        );
         Ok(())
     }
 

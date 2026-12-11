@@ -7,16 +7,17 @@
 //! neighbouring tile's (another picture, a mask), or, for a tile at the
 //! atlas's edge, the texel at the opposite edge (the sampler wraps). A
 //! picture whose edge is clear then shows a faint 1 px line of whatever lies
-//! next to it; Add Emoji's stage in the Persian interface showed one down
-//! the dim at the picture's clear side. A browser samples a picture clamped
-//! to its own edge.
+//! next to it (most likely the line Add Emoji's stage once showed in the
+//! Persian interface, down the dim at the picture's clear side), and an
+//! opaque edge fades. A browser samples a picture clamped to its own edge.
 //!
 //! Each picture's tile (`AtlasTextureKind::Polychrome`) is allocated with a
 //! 1 px gutter round it, filled with a copy of the picture's edge pixels
 //! (its corners with its corners'), and the tile's bounds are the picture's
 //! inside it: sampling past the edge reads the edge again, as a clamp does.
-//! Glyphs (monochrome and subpixel tiles), drawn on whole pixels at their
-//! own size, keep upstream's packing.
+//! Colour emoji glyphs are polychrome tiles too and get the gutter; the
+//! other glyphs (monochrome and subpixel tiles), drawn on whole pixels at
+//! their own size, keep upstream's packing.
 
 use gpui::{AtlasTextureKind, AtlasTile, Bounds, DevicePixels, Size, point, size};
 
@@ -27,8 +28,7 @@ const MAX: i32 = 16384;
 /// fits in the largest atlas with it, else 0.
 pub(crate) fn width(kind: AtlasTextureKind, inner: Size<DevicePixels>) -> i32 {
     let fits = inner.width.0 + 2 <= MAX && inner.height.0 + 2 <= MAX;
-    (kind == AtlasTextureKind::Polychrome && fits && inner.width.0 > 0 && inner.height.0 > 0)
-        as i32
+    (kind == AtlasTextureKind::Polychrome && fits && inner.width.0 > 0 && inner.height.0 > 0) as i32
 }
 
 /// The size to allocate for a tile of `kind` and `inner` size, its gutter
@@ -50,7 +50,10 @@ fn grown(inner: Size<DevicePixels>, gutter: i32) -> Size<DevicePixels> {
 pub(crate) fn inset(mut tile: AtlasTile) -> AtlasTile {
     let gutter = width(tile.texture_id.kind, tile.bounds.size);
     let origin = tile.bounds.origin;
-    tile.bounds.origin = point(DevicePixels(origin.x.0 + gutter), DevicePixels(origin.y.0 + gutter));
+    tile.bounds.origin = point(
+        DevicePixels(origin.x.0 + gutter),
+        DevicePixels(origin.y.0 + gutter),
+    );
     tile
 }
 
@@ -73,7 +76,10 @@ pub(crate) fn padded(
     }
     Some((
         Bounds {
-            origin: point(inner.origin.x - DevicePixels(1), inner.origin.y - DevicePixels(1)),
+            origin: point(
+                inner.origin.x - DevicePixels(1),
+                inner.origin.y - DevicePixels(1),
+            ),
             size: grown(inner.size, 1),
         },
         extend(bytes, w, h, bytes_per_pixel),
@@ -124,13 +130,24 @@ mod tests {
         assert_eq!(width(AtlasTextureKind::Polychrome, s), 1);
         assert_eq!(width(AtlasTextureKind::Monochrome, s), 0);
         assert_eq!(width(AtlasTextureKind::Subpixel, s), 0);
-        assert_eq!(width(AtlasTextureKind::Polychrome, size(DevicePixels(MAX), DevicePixels(4))), 0);
+        assert_eq!(
+            width(
+                AtlasTextureKind::Polychrome,
+                size(DevicePixels(MAX), DevicePixels(4))
+            ),
+            0
+        );
         let bounds = Bounds {
             origin: point(DevicePixels(5), DevicePixels(7)),
             size: s,
         };
-        let (outer_bounds, bytes) =
-            padded(AtlasTextureKind::Polychrome, bounds, &vec![9; 10 * 20 * 4], 4).unwrap();
+        let (outer_bounds, bytes) = padded(
+            AtlasTextureKind::Polychrome,
+            bounds,
+            &vec![9; 10 * 20 * 4],
+            4,
+        )
+        .unwrap();
         assert_eq!(outer_bounds.origin, point(DevicePixels(4), DevicePixels(6)));
         assert_eq!(outer_bounds.size, size(DevicePixels(12), DevicePixels(22)));
         assert_eq!(bytes.len(), 12 * 22 * 4);

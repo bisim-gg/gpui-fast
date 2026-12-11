@@ -1444,7 +1444,9 @@ fn picture_tile(harness: &Harness, id: usize, side: i32, bgra: [u8; 4]) -> Atlas
     let size = size(DevicePixels(side), DevicePixels(side));
     harness
         .atlas
-        .get_or_insert_with(key, &mut || Ok(Some((size, std::borrow::Cow::Owned(bytes.clone())))))
+        .get_or_insert_with(key, &mut || {
+            Ok(Some((size, std::borrow::Cow::Owned(bytes.clone()))))
+        })
         .expect("picture uploaded")
         .expect("picture tile")
 }
@@ -1492,7 +1494,11 @@ fn a_picture_drawn_larger_takes_nothing_from_its_atlas_neighbours() {
             if inside {
                 assert_eq!(found, [255, 0, 0, 255], "({x}, {y}) of the opaque picture");
             } else if !edge {
-                assert_eq!(found, [0, 0, 0, 255], "({x}, {y}), outside the opaque picture");
+                assert_eq!(
+                    found,
+                    [0, 0, 0, 255],
+                    "({x}, {y}), outside the opaque picture"
+                );
             }
         }
     }

@@ -56,7 +56,10 @@ pub(crate) fn unmarked(font: &Font) -> Option<Font> {
 /// the one its fallback draws an Arabic letter in, unless the font has
 /// Arabic letters itself (its spaces are theirs already).
 pub(crate) fn note(state: &mut DirectWriteState, font_id: FontId, unmarked: &Font) {
-    if state.glyph_for_char(font_id, ALEF).is_some_and(|glyph| glyph.0 != 0) {
+    if state
+        .glyph_for_char(font_id, ALEF)
+        .is_some_and(|glyph| glyph.0 != 0)
+    {
         return;
     }
     match crate::bisim::app_fonts::family_for(unmarked, state, ALEF) {
@@ -64,7 +67,10 @@ pub(crate) fn note(state: &mut DirectWriteState, font_id: FontId, unmarked: &Fon
             state.bisim_neutrals.0.insert(font_id, family);
         }
         Ok(None) => {}
-        Err(error) => log::warn!("the family of {:?}'s spaces in Persian: {error:#}", unmarked.family),
+        Err(error) => log::warn!(
+            "the family of {:?}'s spaces in Persian: {error:#}",
+            unmarked.family
+        ),
     }
 }
 
@@ -133,7 +139,9 @@ enum Class {
 
 fn class(character: char) -> Class {
     match character {
-        '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => Class::Through,
+        '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' => {
+            Class::Through
+        }
         ' ' | '\u{A0}' | '\u{202F}' | '\u{200C}' | '\u{200D}' => Class::Neutral,
         '!'..='/' | ':'..='@' | '['..='`' | '{'..='~' => Class::Neutral,
         '\u{AB}' | '\u{BB}' | '\u{A1}' | '\u{BF}' | '\u{B7}' => Class::Neutral,
@@ -175,8 +183,15 @@ fn ranges(text: &str) -> Vec<std::ops::Range<usize>> {
         while j < chars.len() && matches!(chars[j].2, Class::Neutral | Class::Through) {
             j += 1;
         }
-        let left = chars[..i].iter().rev().find(|c| c.2 != Class::Through).map(|c| c.2);
-        let right = chars[j..].iter().find(|c| c.2 != Class::Through).map(|c| c.2);
+        let left = chars[..i]
+            .iter()
+            .rev()
+            .find(|c| c.2 != Class::Through)
+            .map(|c| c.2);
+        let right = chars[j..]
+            .iter()
+            .find(|c| c.2 != Class::Through)
+            .map(|c| c.2);
         if left == Some(Class::Arabic) || right == Some(Class::Arabic) {
             // Each stretch of neutrals between the controls.
             let mut k = i;
@@ -203,7 +218,9 @@ mod tests {
     use super::ranges;
     use crate::direct_write::DirectWriteTextSystem;
     use anyhow::Result;
-    use gpui::{Font, ShapedLine, SharedString, TextRun, TextSystem, WindowTextSystem, black, font, px};
+    use gpui::{
+        Font, ShapedLine, SharedString, TextRun, TextSystem, WindowTextSystem, black, font, px,
+    };
     use std::{borrow::Cow, path::PathBuf, sync::Arc};
 
     fn fonts_dir() -> PathBuf {
@@ -256,13 +273,21 @@ mod tests {
         let Some(text_system) = app_text_system()? else {
             return Ok(());
         };
-        let plain = shape(&text_system, WHATS_NEW, 14., font("Inter")).width().as_f32();
-        let neutral = shape(&text_system, WHATS_NEW, 14., marked()).width().as_f32();
+        let plain = shape(&text_system, WHATS_NEW, 14., font("Inter"))
+            .width()
+            .as_f32();
+        let neutral = shape(&text_system, WHATS_NEW, 14., marked())
+            .width()
+            .as_f32();
         assert!((neutral - 279.88).abs() < 0.1, "{neutral}");
         assert!((plain - 281.36).abs() < 0.1, "{plain}");
-        for (text, chrome) in [("در حال اتصال…", 82.58), ("در حال اتصال مجدد…", 117.48)] {
+        for (text, chrome) in [("در حال اتصال…", 82.58), ("در حال اتصال مجدد…", 117.48)]
+        {
             let width = shape(&text_system, text, 14., marked()).width().as_f32();
-            assert!((width - chrome).abs() < 0.1, "{text}: {width}, Chrome {chrome}");
+            assert!(
+                (width - chrome).abs() < 0.1,
+                "{text}: {width}, Chrome {chrome}"
+            );
         }
         Ok(())
     }
@@ -310,8 +335,45 @@ mod tests {
         left(&mut expected);
         assert_eq!(laid.len(), expected.len(), "{laid:?} against {expected:?}");
         for (a, b) in laid.iter().zip(&expected) {
-            assert!(a.0 == b.0 && (a.1 - b.1).abs() < 0.01, "{laid:?} against {expected:?}");
+            assert!(
+                a.0 == b.0 && (a.1 - b.1).abs() < 0.01,
+                "{laid:?} against {expected:?}"
+            );
         }
+        Ok(())
+    }
+
+    /// The marked family spaced (`Font::letter_spacing`, as the app tracks
+    /// its captions) or sized (`Font::size_adjust`) is still the marked
+    /// family: Latin as wide as plain Inter's in the same variant, a Persian
+    /// line narrower. Plain Inter shaped after it keeps Inter's spaces.
+    #[test]
+    fn a_spaced_or_sized_marked_family_is_still_marked() -> Result<()> {
+        let Some(text_system) = app_text_system()? else {
+            return Ok(());
+        };
+        for (plain, marked) in [
+            (
+                font("Inter").letter_spacing(0.05),
+                marked().letter_spacing(0.05),
+            ),
+            (font("Inter").size_adjust(0.8), marked().size_adjust(0.8)),
+        ] {
+            let latin = |font: Font| shape(&text_system, "Banana Tester, hi.", 14., font).width();
+            assert_eq!(
+                latin(plain.clone()),
+                latin(marked.clone()),
+                "{:?}",
+                marked.family
+            );
+            let persian = |font: Font| shape(&text_system, WHATS_NEW, 14., font).width().as_f32();
+            let (plain, marked) = (persian(plain), persian(marked));
+            assert!(plain - marked > 0.8, "{plain} against {marked}");
+        }
+        let plain = shape(&text_system, WHATS_NEW, 14., font("Inter"))
+            .width()
+            .as_f32();
+        assert!((plain - 281.36).abs() < 0.1, "{plain}");
         Ok(())
     }
 
@@ -328,7 +390,6 @@ mod tests {
         }
         Ok(())
     }
-
 
     fn pieces(text: &str) -> Vec<&str> {
         ranges(text).into_iter().map(|range| &text[range]).collect()
