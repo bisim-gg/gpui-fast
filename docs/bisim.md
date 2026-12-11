@@ -286,6 +286,88 @@ prints Persian test strings, which the console's code page cannot.
   address names it alone. Test: `a_kerned_persian_word_is_placed_as_harfbuzz_places_it`
   and `marks_are_placed_as_harfbuzz_places_them`, which read Vazirmatn from
   Bisim's app beside this repository (or `BISIM_FONTS_DIR`) and skip without it.
+- **The hover a frame lays out is the hover it paints** (`fast::pointer`,
+  2026-12-10): an element's hover style reaches its layout (a text colour,
+  which its text is shaped with, a size) through the state saved before the
+  frame, and its paint (a fill) through this frame's hit test. A view that
+  changed under a still pointer was painted hovered and laid out not, or the
+  other way round, until the pointer moved: a menu row that came back under
+  the pointer took its brand fill and kept its light text; a tab left after
+  it was the chosen one (no hover style while chosen, so its state was not
+  kept) kept its hover text with no fill; a row after a scroll, and a title
+  right after a view opened, lit only at the next move. `note_painted_hover`
+  now compares what it paints with what layout read, and when they differ
+  asks for one more frame through `Window::on_next_frame` (`window.refresh()`
+  is ignored while drawing), which builds the element's retained subtree
+  again and notifies its view. One correction a frame, and none in the frame
+  right after one, so a hover style that moves its element off the pointer
+  settles as it painted instead of drawing at the display's rate.
+- **A picture's edge sampled from the picture alone**
+  (`gpui_windows::bisim::atlas_gutter`, Windows only; 2026-12-10): the
+  atlas packs tiles side by side and a picture is sampled linearly, so a
+  picture drawn larger than its pixels, or at a position that is not a whole
+  pixel, took part of the texel beyond its edge into its edge column: the
+  neighbouring tile's (another picture, a mask) or, at the atlas's edge, the
+  opposite edge's (the sampler wraps). A clear edge showed a faint 1 px line
+  of whatever lay beside it (most likely the line Add Emoji's stage once
+  showed in the Persian interface, down the dim at the picture's clear side;
+  it was not caught again, as it needs a neighbour beside the tile), and an
+  opaque edge faded (Bisim's stage drawn larger: the picture's top and bottom
+  rows 98,80,11 where they are 125,102,10). Each
+  picture's tile (`Polychrome`) is now allocated with a 1 px gutter that
+  repeats its edge pixels, its bounds the picture's inside it, so sampling
+  past the edge reads the edge again, as a browser clamps a picture to its
+  own edge. Colour emoji glyphs are polychrome tiles and get the gutter too;
+  the other glyph tiles keep upstream's packing (drawn on whole pixels at
+  their own size). Pictures are still uploaded and blended with straight
+  alpha: a clear pixel's own colour still bleeds into a picture drawn at
+  another size, unless the app gives clear pixels their neighbours' colour.
+- **Spaces and punctuation in Persian text in its letters' font**
+  (`gpui_windows::bisim::neutrals`, Windows only, opt-in; 2026-12-10):
+  DirectWrite draws a character in the chosen font whenever that font has
+  it, so an app that names a Latin font and gets Persian from a fallback
+  (`app_fonts`) had a Persian sentence's spaces, full stops, guillemets and
+  ellipses in the Latin font. A browser does the same, but a Persian page
+  names its Persian font first. Inter's space is 3.94 px at 14 px where
+  Vazirmatn's is 3.77, so Bisim's Persian lines ran 0.5 to 1 % wider than
+  the web's and wrapped a word earlier. A family named with ` +rtl-neutrals`
+  after it (`"Inter +rtl-neutrals"`) is that family, and in its runs each
+  stretch of spaces and punctuation with an Arabic-script letter on either
+  side (bidi controls looked through) is set, before the line is drawn, to
+  the family the font's fallback draws an Arabic letter in (the first of
+  `app_fonts`' families covering it; nothing when the font has Arabic letters
+  itself, or the app loaded no font). Latin letters, digits and the spaces
+  between Latin words keep the font, and the line's height does not change
+  (the letters beside are that family already). The mark is part of the
+  font's identity, so every cache tells the two apart and an element turns
+  it on with `.font_family(..)`; the sentence, a stretch of one family now,
+  is still placed by HarfBuzz as one run.
+- **An underline 1 px under the baseline** (`underline_y_offset`,
+  2026-12-10; checked by `gpui_windows::bisim::underline`): Chrome draws
+  `text-underline-position: auto` the baseline and half the stroke under,
+  at least 1 px (measured in Chrome 158: 1 px for Inter and Vazirmatn at
+  14 px, 2 px at 24 and 32 px, under a stroke of a tenth of the size), not
+  where the font's metrics say. Upstream drew it 0.618 of the line's descent
+  under the baseline, which with Vazirmatn's deep descent put a Persian
+  link's underline about 4 px under the baseline, below the descenders the
+  web's runs through. The function keeps its arguments, so its gap is the
+  one for a stroke up to 2 px, the only ones Bisim draws.
+- **Kerning on, as in Chrome** (`gpui_windows::bisim::kerning`, tests only;
+  2026-12-10): upstream hands DirectWrite the line's features as a list
+  (`liga`, `clig` and `calt` on, and a font's own), and a list without
+  `kern` laid Latin text out unkerned, every pair at its plain advances:
+  "Te", "Yo" and "rv" stood 1.9, 1.8 and -0.4 px off Chrome's at 24 px, and
+  an English line ran about 1 % wider than the web's (Bisim's Create Server
+  title, 355 px in Chrome, wrapped in its 360 px line). `kern` is now on with
+  the other three (one line in `apply_font_features`), and a font's
+  `FontFeatures` with `kern` 0 turns it off. Right-to-left runs are still
+  placed by HarfBuzz, which kerns by default too: the widths they are checked
+  against agree, so none falls back to DirectWrite's glyphs. Still unlike a
+  browser: a wrapped line counts the space after its last word
+  (`LineLayout::compute_wrap_boundaries`), where CSS lets that space hang, so
+  a line whose words fit only without it breaks a word earlier (the Create
+  Server subtitle's "...or a larger", 357.85 px in a 358 px box, here and in
+  Chrome).
 - **The app's fonts as fallbacks** (`gpui_windows::bisim::app_fonts`, Windows
   only): DirectWrite draws a character the chosen font lacks in a fallback
   font, and upstream looks `Font::fallbacks` up among the system's fonts
@@ -430,6 +512,12 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
   for platform crates, `current`. See
   [Toast pictures and staying toasts](#toast-pictures-and-staying-toasts).
 
+- A family name ending in ` +rtl-neutrals` (2026-12-10, Windows): the
+  family, with the spaces and punctuation of its right-to-left text drawn
+  in that text's font ([What it does](#what-it-does)). A string, not a
+  type: an element sets it with `.font_family(..)` and inherits it as any
+  family, and letter spacing and run sizes take it as any family.
+
 `LineLayout`, `ShapedRun` and `ShapedGlyph` keep upstream's fields: GPUI Kit
 builds them with exhaustive struct literals (`tab_stops.rs`, `inline.rs`), so
 a new field there would break it; what Bisim keeps about a line lives beside
@@ -472,6 +560,11 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/gpui.rs`, run sizes | `#[doc(hidden)] pub use` of `bisim::run_size::sized_face` as `bisim_sized_face` | for platform crates |
 | `crates/gpui_windows/src/direct_write.rs`, run sizes | `layout_line_without_separators` takes each run's face from `bisim::run_size::face`, its size from `bisim::run_size::size`, sizes the first run once the line's metrics are read (`size_first_run`) and raises them for a larger run (`grown_metrics`); `bisim_sizes_runs` is `true` | DirectWrite lays a run out in its own size |
 | `crates/gpui/Cargo.toml` | `unicode-bidi` dependency (already a workspace dependency of `gpui_wgpu`) | UAX #9 |
+| `crates/gpui/src/text_system.rs`, underlines | `underline_y_offset` is the baseline and 1 px, in place of 0.618 of the descent (one line, and its comment); `UNDERLINE_DESCENT_OFFSET_FACTOR` goes | an underline where Chrome draws it |
+| `crates/gpui/src/fast/pointer.rs` | `note_painted_hover` keeps the state layout read and, when the hover it paints differs, calls `settle` (new, with its per-window record of the frame that last asked) | an element laid out with the hover it is painted with, one frame after a view changes under a still pointer |
+| `crates/gpui/src/fast/tests/pointer.rs` | the gpui-kit#4072 test takes the frame asked for in place of its own `window.refresh()`; `hover_after_a_view_change` | the same |
+| `crates/gpui_windows/src/direct_write.rs`, spaces in Persian text | `DirectWriteState::bisim_neutrals` (`bisim::neutrals::NeutralFonts`) and its initial value; `select_and_cache_font` selects a family marked ` +rtl-neutrals` as the family without the mark (`bisim::neutrals::unmarked`), notes it (`bisim::neutrals::note`) and keeps the id under the marked font; `layout_line_without_separators` calls `bisim::neutrals::apply` once the runs are set (one line); `glyph_for_char` is `pub(crate)` | a right-to-left sentence's spaces and punctuation in its letters' font, for a family that asks |
+| `crates/gpui_windows/src/direct_write.rs`, kerning | `apply_font_features` adds `kern` 1 beside `liga`, `clig` and `calt`, and takes a font's `kern` 0 as theirs (five lines) | Latin pairs kerned as Chrome kerns them ([What it does](#what-it-does)) |
 | `crates/gpui_windows/src/direct_write.rs`, `select_and_cache_font` | one line after the font is found: `bisim::app_fonts::with_app_fallbacks` | the app's fonts as fallbacks |
 | `crates/gpui_windows/src/direct_write.rs`, `RendererContext`, `DrawGlyphRun`, `layout_line_without_separators` | a field `rtl: bisim::shape::NotedRuns`; one line after a run's glyphs are pushed: `bisim::shape::note`; one line after `Draw`: `bisim::shape::reshape` | right-to-left runs placed by HarfBuzz |
 | `crates/gpui_windows/Cargo.toml` | `harfrust = "0.5"` | right-to-left runs placed by HarfBuzz |
@@ -498,6 +591,7 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui_windows/src/fast/frame.rs`, performance monitor | `FrameState::bisim_monitor` (`bisim::monitor::GpuTimer`, empty until the monitor is on); the first line of `draw_scene_masked`'s batch loop is `bisim::monitor::mark` | each batch's kind of work, timed on the GPU while the monitor is on |
 | `crates/gpui_windows/src/directx_renderer.rs` | `present` holds the guard `bisim::monitor::presenting` from its first line | ends the frame's GPU timing, reads the frame three back (one not finished then is read as the next frame begins), counts the GPU memory when due, and reports it after the swap chain's present with that call's time and the main thread's cycles in it |
 | `crates/gpui_windows/src/directx_atlas.rs` | `DirectXAtlasTextures`' three texture lists, `DirectXAtlasTexture`, and its `bytes_per_pixel` and `allocator` are `pub(crate)` | the monitor counts the atlas's texture bytes |
+| `crates/gpui_windows/src/directx_atlas.rs`, picture edges | `DirectXAtlasTexture::allocate` allocates `bisim::atlas_gutter::outer` and returns `bisim::atlas_gutter::inset(tile)`; `DirectXAtlasTextures::allocate` pushes a texture of the outer size; `DirectXAtlasTexture::upload` uploads `bisim::atlas_gutter::padded`'s bounds and pixels when there are some (two lines) | a picture's edge sampled from the picture alone |
 | `crates/gpui_windows/src/fast/layers/tile_cache.rs` | `TileCache`'s `tiles` and `pool`, `Tile` and its `texture`, `TileTexture::size` and `tile_bytes` are `pub(crate)` | the monitor counts the scroll layers' tile bytes |
 | `crates/gpui/src/app.rs`, keystroke details | `KeystrokeEvent::is_held`, `prefer_character_input` and `physical_key`, each documented by a link to `crate::bisim_keys` | what a keystroke tells of its key press |
 | `crates/gpui/src/window.rs`, keystroke details | `dispatch_key_event` reads the key press's details once (`bisim::keys::KeyFacts::of`, a `bisim_key` local) and hands them on: a `bisim_key` parameter of `dispatch_keystroke_interceptors`, `dispatch_keystroke_observers` and `finish_dispatch_key_event`, and three field lines in each `KeystrokeEvent` literal; `replay_pending_input` hands on `KeyFacts::default()` | interceptors and observers get the key-down's held flag and preference, and the physical key its platform named |
@@ -520,10 +614,10 @@ New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `chips.rs`, `decoratio
 `direction.rs`, `frame_clock.rs`, `glass.rs`, `glide.rs`, `keys.rs`, `letter_spacing.rs`,
 `line_notes.rs`, `monitor.rs`, `moving_image.rs`, `pointer.rs`, `reorder.rs`, `run_size.rs`, `smooth_scroll.rs`, `snap.rs`,
 `text_direction.rs`, `text_hit.rs`, `toast.rs`, `tooltip.rs`, `tests/`),
-`crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `chips.rs` (tests only), `glass/mod.rs`,
-`glass/glass.hlsl`, `glass/tests.rs`, `keys.rs`, `letter_spacing.rs` (tests only),
-`monitor.rs`, `monitor/tests.rs`, `pointer.rs`, `run_size.rs`, `shape.rs`,
-`toast.rs`, `wheel_settings.rs`),
+`crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `atlas_gutter.rs`, `chips.rs` (tests only), `glass/mod.rs`,
+`glass/glass.hlsl`, `glass/tests.rs`, `kerning.rs` (tests only), `keys.rs`, `letter_spacing.rs` (tests only),
+`monitor.rs`, `monitor/tests.rs`, `neutrals.rs`, `pointer.rs`, `run_size.rs`, `shape.rs`,
+`toast.rs`, `underline.rs` (tests only), `wheel_settings.rs`),
 `crates/gpui/examples/bisim_rtl.rs`, `crates/gpui/examples/bisim_glass.rs`,
 `crates/gpui/examples/bisim_run_size.rs` and this page. No crate was added
 for glass, run sizes or letter spacing, nor for the frame clock: gpui's `windows`
@@ -2938,6 +3032,40 @@ goes beside it, as a key-down's physical key does (`bisim_keys`):
   not named; the three lock keys named, and only they made key-downs of.
   The key-downs themselves need a real window and a real key press: not
   run.
+- The hover after a view change: `cargo test -p gpui --features test-support
+  --lib fast::tests::pointer`: a row shown under a still pointer laid out
+  with its rest text colour, then with its hover one in the frame asked for,
+  and nothing asked after; a tab that dropped its hover style while chosen
+  muted in the frame asked for once it is not; a hover style that moves its
+  element off the pointer corrected once, then at rest; the gpui-kit#4072
+  overlay's row hovered in the frame asked for, without a refresh.
+- Picture edges: `cargo test -p gpui_windows --lib atlas_gutter` (the
+  gutter repeats the edge; only pictures get one) and `cargo test -p
+  gpui_windows --lib a_picture_drawn_larger` (on Direct3D 11, hardware or
+  WARP): a clear picture and an opaque one packed beside it, each drawn
+  7.5 times its size at 10.2 px, the clear one shows nothing of the opaque
+  one (without the gutter its corner pixel took red 16) and the opaque one
+  is red to its edge pixels.
+- Spaces in Persian text: `cargo test -p gpui_windows --lib
+  bisim::neutrals`: the stretches found beside Persian letters (across a
+  bidi control, not between Latin words or digits); What's New's line at
+  14 px 279.88 px wide marked, as Chrome 158 lays it out in Vazirmatn, and
+  281.36 px plain, as Chrome with Inter named first; "در حال اتصال…" and
+  "در حال اتصال مجدد…" as wide as Chrome's to 0.1 px; the marked line's
+  glyphs where HarfBuzz places the whole sentence right to left; Latin lines
+  as wide marked as plain; the marked family spaced or sized still marked
+  (Latin as wide as plain Inter's in the same variant, the Persian line
+  narrower), and plain Inter shaped after it keeping Inter's spaces.
+- Underlines: `cargo test -p gpui_windows --lib bisim::underline`: a
+  Persian and an English line of Inter (Persian from the app's Vazirmatn)
+  at 14 px on a 20 px line underlined 1 px under the baseline, the Persian
+  line's descent over 5 px.
+- Kerning: `cargo test -p gpui_windows --lib bisim::kerning`: Inter's "Te"
+  (Bold and Regular), "Yo" and "rv" at 24 px kerned by what Chrome 158 gives
+  each pair, to 0.02 px, Create Server's English title as wide as Chrome's
+  to 0.5 px and its subtitle's first line to 0.1 px, and `kern` 0 keeping
+  the plain advances; with Inter from Bisim's
+  app beside this repository (or `BISIM_FONTS_DIR`), skipped without it.
 - Toasts: `cargo test -p gpui --features test-support --lib
   bisim::tests::toast`: no look outside `with_look`, the look inside it,
   the outer one back after a nested call and after a panic inside it.

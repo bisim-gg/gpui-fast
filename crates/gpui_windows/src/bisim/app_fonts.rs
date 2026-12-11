@@ -55,16 +55,72 @@ struct Family {
     collection: IDWriteFontCollection1,
 }
 
+/// The family the fallback above draws `character` in for `font`, and its
+/// collection: the first of its families whose characters include it
+/// (`neutrals`). `None` while the app has loaded no font, or when none does.
+pub(crate) fn family_for(
+    font: &Font,
+    state: &DirectWriteState,
+    character: char,
+) -> Result<Option<(HSTRING, IDWriteFontCollection1)>> {
+    let code = character as u32;
+    Ok(families(font, state)?
+        .into_iter()
+        .find(|family| {
+            family
+                .ranges
+                .iter()
+                .any(|range| range.first <= code && code <= range.last)
+        })
+        .map(|family| (family.name, family.collection)))
+}
+
 fn fallback(
     font: &Font,
     state: &DirectWriteState,
     factory: &IDWriteFactory5,
 ) -> Result<Option<IDWriteFontFallback>> {
+    let families = families(font, state)?;
+    if families.is_empty() {
+        return Ok(None);
+    }
+
+    unsafe {
+        let builder = factory
+            .CreateFontFallbackBuilder()
+            .context("CreateFontFallbackBuilder")?;
+        for family in &families {
+            builder
+                .AddMapping(
+                    &family.ranges,
+                    &[family.name.as_ptr()],
+                    &family.collection,
+                    None,
+                    None,
+                    1.0,
+                )
+                .with_context(|| format!("AddMapping for {}", family.name))?;
+        }
+        let system_fallback = factory
+            .GetSystemFontFallback()
+            .context("GetSystemFontFallback")?;
+        builder
+            .AddMappings(&system_fallback)
+            .context("AddMappings")?;
+        Ok(Some(
+            builder.CreateFontFallback().context("CreateFontFallback")?,
+        ))
+    }
+}
+
+/// The families of `font`'s fallback, in its order, before the system's;
+/// none while the app has loaded no font.
+fn families(font: &Font, state: &DirectWriteState) -> Result<Vec<Family>> {
     let app = &state.custom_font_collection;
     let system = &state.system_font_collection;
     let app_names = family_names(app)?;
     if app_names.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
 
     let mut families: Vec<Family> = Vec::new();
@@ -96,36 +152,7 @@ fn fallback(
             push(family);
         }
     }
-    if families.is_empty() {
-        return Ok(None);
-    }
-
-    unsafe {
-        let builder = factory
-            .CreateFontFallbackBuilder()
-            .context("CreateFontFallbackBuilder")?;
-        for family in &families {
-            builder
-                .AddMapping(
-                    &family.ranges,
-                    &[family.name.as_ptr()],
-                    &family.collection,
-                    None,
-                    None,
-                    1.0,
-                )
-                .with_context(|| format!("AddMapping for {}", family.name))?;
-        }
-        let system_fallback = factory
-            .GetSystemFontFallback()
-            .context("GetSystemFontFallback")?;
-        builder
-            .AddMappings(&system_fallback)
-            .context("AddMappings")?;
-        Ok(Some(
-            builder.CreateFontFallback().context("CreateFontFallback")?,
-        ))
-    }
+    Ok(families)
 }
 
 fn same_name(a: &HSTRING, b: &HSTRING) -> bool {

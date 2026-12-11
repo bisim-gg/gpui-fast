@@ -172,7 +172,8 @@ impl DirectXAtlasTextures {
             }
         }
 
-        let texture = self.push_texture(size, texture_kind)?;
+        let bisim_outer = crate::bisim::atlas_gutter::outer(texture_kind, size);
+        let texture = self.push_texture(bisim_outer, texture_kind)?;
         texture.allocate(size)
     }
 
@@ -282,7 +283,8 @@ impl DirectXAtlasTextures {
 
 impl DirectXAtlasTexture {
     fn allocate(&mut self, size: Size<DevicePixels>) -> Option<AtlasTile> {
-        let allocation = self.allocator.allocate(device_size_to_etagere(size))?;
+        let bisim_outer = crate::bisim::atlas_gutter::outer(self.id.kind, size);
+        let allocation = self.allocator.allocate(device_size_to_etagere(bisim_outer))?;
         let tile = AtlasTile {
             texture_id: self.id,
             tile_id: allocation.id.into(),
@@ -293,7 +295,7 @@ impl DirectXAtlasTexture {
             padding: 0,
         };
         self.live_atlas_keys += 1;
-        Some(tile)
+        Some(crate::bisim::atlas_gutter::inset(tile))
     }
 
     fn upload(
@@ -302,6 +304,8 @@ impl DirectXAtlasTexture {
         bounds: Bounds<DevicePixels>,
         bytes: &[u8],
     ) {
+        let bisim_padded = crate::bisim::atlas_gutter::padded(self.id.kind, bounds, bytes, self.bytes_per_pixel as usize);
+        let (bounds, bytes) = bisim_padded.as_ref().map_or((bounds, bytes), |(outer, padded)| (*outer, padded.as_slice()));
         // `UpdateSubresource` reads `row_pitch * height` bytes from `bytes` based on the
         // `D3D11_BOX` below. If the caller hands us a slice shorter than that, the driver would
         // over-read past the end of the source buffer (potentially by multiple megabytes), so bail

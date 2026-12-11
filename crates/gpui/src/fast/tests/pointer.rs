@@ -147,10 +147,14 @@ mod hover_style_after_overlay {
             .unwrap();
         cx.update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
             .unwrap();
-        // Layout ran against the previous hit test; draw once more, as any later redraw would.
-        window.update(cx, |_, window, _| window.refresh()).unwrap();
-        cx.update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
-            .unwrap();
+        // Layout ran against the previous hit test, and paint found the row hovered: the frame
+        // asked for one more, which lays it out hovered.
+        assert_eq!(width.get(), px(10.));
+        cx.update_window(any_window, |_, window, cx| {
+            assert_eq!(window.simulate_next_frame(cx), 1, "one more frame");
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
         assert_eq!(width.get(), px(20.));
 
         // The first move already lands outside the row.
@@ -273,5 +277,239 @@ mod hover_style_after_window_exit {
         .unwrap();
         assert_eq!(group_width.get(), px(10.));
         assert_eq!(hover_width.get(), px(10.));
+    }
+}
+
+// A view changed under a still pointer: the hover style an element is laid out with (its text
+// colour) follows the hover it is painted with (its fill) one frame later, not at the next move.
+mod hover_after_a_view_change {
+    use crate::prelude::FluentBuilder as _;
+    use crate::{
+        AnyWindowHandle, AppContext, Context, Hsla, InteractiveElement, IntoElement, ParentElement,
+        Pixels, Render, Styled, TestAppContext, Window, canvas, div, point, px,
+    };
+    use std::{cell::Cell, rc::Rc};
+
+    fn white() -> Hsla {
+        crate::white()
+    }
+
+    fn black() -> Hsla {
+        crate::black()
+    }
+
+    fn grey() -> Hsla {
+        crate::hsla(0., 0., 0.5, 1.)
+    }
+
+    /// The text colour a child is laid out with, and where its row stands.
+    #[derive(Clone, Default)]
+    struct Seen {
+        color: Rc<Cell<Option<Hsla>>>,
+        top: Rc<Cell<Pixels>>,
+    }
+
+    fn probe(seen: &Seen) -> impl IntoElement {
+        let seen = seen.clone();
+        canvas(
+            move |bounds, window, _| {
+                seen.color.set(Some(window.text_style().color));
+                seen.top.set(bounds.origin.y);
+            },
+            |_, _, _, _| {},
+        )
+        .size_full()
+    }
+
+    /// A menu row that shows up under the pointer (My menu after Back): lit, its text dark.
+    struct Swap {
+        shown: bool,
+        seen: Seen,
+    }
+
+    impl Render for Swap {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().when(self.shown, |root| {
+                root.child(
+                    div()
+                        .id("row")
+                        .size(px(20.))
+                        .text_color(white())
+                        .hover(|style| style.bg(crate::red()).text_color(black()))
+                        .child(probe(&self.seen)),
+                )
+            })
+        }
+    }
+
+    // An update that notifies a view ends with the window drawn, as a platform frame would
+    // draw it; `simulate_next_frame` runs what was asked for the next one.
+
+    #[crate::test]
+    fn a_row_that_shows_up_under_the_pointer_takes_its_hover_text_colour(cx: &mut TestAppContext) {
+        let seen = Seen::default();
+        let window = cx.add_window({
+            let seen = seen.clone();
+            move |_, _| Swap { shown: false, seen }
+        });
+        let any = AnyWindowHandle::from(window);
+        cx.update_window(any, |_, window, cx| {
+            window.hovered.set(true);
+            window.draw(cx).clear(cx);
+            window.simulate_mouse_move(point(px(5.), px(5.)), cx);
+        })
+        .unwrap();
+
+        window
+            .update(cx, |view, _, cx| {
+                view.shown = true;
+                cx.notify();
+            })
+            .unwrap();
+        // Laid out with the state saved before it was on screen, painted hovered.
+        assert_eq!(seen.color.get(), Some(white()));
+        cx.update_window(any, |_, window, cx| {
+            assert_eq!(window.simulate_next_frame(cx), 1, "one more frame");
+        })
+        .unwrap();
+        assert_eq!(
+            seen.color.get(),
+            Some(black()),
+            "the hover text colour, with no move"
+        );
+
+        // Settled: nothing more is asked for.
+        cx.update_window(any, |_, window, cx| {
+            assert_eq!(window.simulate_next_frame(cx), 0);
+        })
+        .unwrap();
+    }
+
+    /// A tab that drops its hover style while it is the chosen one (Friends' header tabs): the
+    /// state it was clicked with is not kept meanwhile.
+    struct Tabs {
+        chosen: bool,
+        seen: Seen,
+    }
+
+    impl Render for Tabs {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let tab = div().id("tab").size(px(20.)).child(probe(&self.seen));
+            div().size_full().child(if self.chosen {
+                tab.text_color(white())
+            } else {
+                tab.text_color(grey())
+                    .hover(|style| style.text_color(white()))
+            })
+        }
+    }
+
+    #[crate::test]
+    fn a_tab_left_goes_back_to_its_rest_colour_at_once(cx: &mut TestAppContext) {
+        let seen = Seen::default();
+        let window = cx.add_window({
+            let seen = seen.clone();
+            move |_, _| Tabs {
+                chosen: false,
+                seen,
+            }
+        });
+        let any = AnyWindowHandle::from(window);
+        // The pointer starts away from the tab (the first frame is drawn with it at the
+        // window's corner, over the tab, and settles), then moves onto it.
+        cx.update_window(any, |_, window, cx| {
+            window.hovered.set(true);
+            window.draw(cx).clear(cx);
+            window.simulate_mouse_move(point(px(80.), px(80.)), cx);
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+        cx.update_window(any, |_, window, cx| {
+            window.simulate_mouse_move(point(px(5.), px(5.)), cx);
+        })
+        .unwrap();
+        assert_eq!(seen.color.get(), Some(white()), "hovered");
+
+        // Chosen (no hover style), then the pointer goes elsewhere, then another tab is chosen.
+        window
+            .update(cx, |view, _, cx| {
+                view.chosen = true;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(any, |_, window, cx| {
+            window.simulate_mouse_move(point(px(80.), px(80.)), cx);
+        })
+        .unwrap();
+        window
+            .update(cx, |view, _, cx| {
+                view.chosen = false;
+                cx.notify();
+            })
+            .unwrap();
+        assert_eq!(
+            seen.color.get(),
+            Some(white()),
+            "laid out with the state it was clicked with"
+        );
+        cx.update_window(any, |_, window, cx| {
+            assert_eq!(window.simulate_next_frame(cx), 1, "one more frame");
+        })
+        .unwrap();
+        assert_eq!(seen.color.get(), Some(grey()), "muted, with no move");
+    }
+
+    /// A hover style that moves its element off the pointer: one correction, then rest.
+    struct Runaway {
+        shown: bool,
+        seen: Seen,
+    }
+
+    impl Render for Runaway {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().when(self.shown, |root| {
+                root.child(
+                    div()
+                        .id("runaway")
+                        .size(px(20.))
+                        .hover(|style| style.mt(px(50.)))
+                        .child(probe(&self.seen)),
+                )
+            })
+        }
+    }
+
+    #[crate::test]
+    fn a_hover_that_runs_away_is_corrected_once(cx: &mut TestAppContext) {
+        let seen = Seen::default();
+        let window = cx.add_window({
+            let seen = seen.clone();
+            move |_, _| Runaway { shown: false, seen }
+        });
+        let any = AnyWindowHandle::from(window);
+        cx.update_window(any, |_, window, cx| {
+            window.hovered.set(true);
+            window.draw(cx).clear(cx);
+            window.simulate_mouse_move(point(px(5.), px(5.)), cx);
+        })
+        .unwrap();
+        window
+            .update(cx, |view, _, cx| {
+                view.shown = true;
+                cx.notify();
+            })
+            .unwrap();
+        assert_eq!(seen.top.get(), px(0.));
+        cx.update_window(any, |_, window, cx| {
+            assert_eq!(window.simulate_next_frame(cx), 1, "one more frame");
+        })
+        .unwrap();
+        // Laid out hovered, off the pointer, painted not hovered: no second correction.
+        assert_eq!(seen.top.get(), px(50.));
+        cx.update_window(any, |_, window, cx| {
+            assert_eq!(window.simulate_next_frame(cx), 0, "at rest");
+        })
+        .unwrap();
     }
 }

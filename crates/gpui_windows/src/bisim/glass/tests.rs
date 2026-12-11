@@ -4,7 +4,8 @@
 //! with the depth buffer and the opaque pre-pass (the path where glass can go
 //! wrong that layer tiles and rounded clip content never take), into a
 //! texture it reads back. It runs on a hardware device, or on WARP where
-//! there is none; where neither can be created the tests skip.
+//! there is none; where neither can be created the tests skip. A picture's
+//! edge in the atlas (`bisim::atlas_gutter`) is checked on it too.
 
 use std::rc::Rc;
 use std::slice;
@@ -1426,5 +1427,79 @@ fn glass_inside_a_rounded_clip_is_clipped_by_it(cx: &mut gpui::TestAppContext) {
     // Above the glass, nothing changed.
     for (x, y) in [at(60., 30.), at(200., 50.), at(130., 65.)] {
         assert_eq!(pixel(&with, side, x, y), pixel(&without, side, x, y));
+    }
+}
+
+// --- A picture's edge in the atlas (`bisim::atlas_gutter`) --- //
+
+/// A `side`-pixel square picture of one BGRA colour, uploaded to the
+/// harness's atlas under `id`.
+fn picture_tile(harness: &Harness, id: usize, side: i32, bgra: [u8; 4]) -> AtlasTile {
+    use gpui::PlatformAtlas as _;
+    let key = gpui::AtlasKey::Image(gpui::RenderImageParams {
+        image_id: gpui::ImageId(id),
+        frame_index: 0,
+    });
+    let bytes: Vec<u8> = bgra.repeat((side * side) as usize);
+    let size = size(DevicePixels(side), DevicePixels(side));
+    harness
+        .atlas
+        .get_or_insert_with(key, &mut || {
+            Ok(Some((size, std::borrow::Cow::Owned(bytes.clone()))))
+        })
+        .expect("picture uploaded")
+        .expect("picture tile")
+}
+
+fn picture(tile: AtlasTile, bounds: Bounds<ScaledPixels>) -> PolychromeSprite {
+    PolychromeSprite {
+        order: 0,
+        pad: 0,
+        grayscale: false.into(),
+        opacity: 1.,
+        bounds,
+        content_mask: everywhere(),
+        corner_radii: Corners::default(),
+        tile,
+    }
+}
+
+/// Two pictures packed side by side in the atlas, a clear one and an opaque
+/// one, each drawn larger than its pixels at a position that is not a whole
+/// pixel: the clear one shows nothing of the opaque one at its edges (Add
+/// Emoji's stage in Persian had a 1 px line there), and the opaque one is
+/// opaque to its edges, not faded by the clear one.
+#[test]
+fn a_picture_drawn_larger_takes_nothing_from_its_atlas_neighbours() {
+    let mut harness = harness!();
+    let (width, height) = (200, 100);
+    let side = 8;
+    let red = picture_tile(&harness, 1, side, [0, 0, 255, 255]);
+    let clear = picture_tile(&harness, 2, side, [0, 0, 0, 0]);
+    let red_again = picture_tile(&harness, 3, side, [0, 0, 255, 255]);
+    assert_eq!(red.texture_id, clear.texture_id);
+    let mut scene = Scene::default();
+    scene.insert_primitive(quad(sp(0., 0., 200., 100.), 0x000000ff));
+    scene.insert_primitive(picture(clear, sp(10.2, 10.2, 60., 60.)));
+    scene.insert_primitive(picture(red_again, sp(100.2, 10.2, 60., 60.)));
+    scene.finish();
+    let pixels = harness.render(&scene, (width, height), rgba(0x000000ff));
+    for y in 0..height {
+        for x in 0..width {
+            let found = pixel(&pixels, width, x, y);
+            // Wholly inside the opaque picture: red; anywhere else black,
+            // but for the opaque picture's partly covered edge pixels.
+            let inside = (101..160).contains(&x) && (11..70).contains(&y);
+            let edge = (100..=160).contains(&x) && (10..=70).contains(&y);
+            if inside {
+                assert_eq!(found, [255, 0, 0, 255], "({x}, {y}) of the opaque picture");
+            } else if !edge {
+                assert_eq!(
+                    found,
+                    [0, 0, 0, 255],
+                    "({x}, {y}), outside the opaque picture"
+                );
+            }
+        }
     }
 }
