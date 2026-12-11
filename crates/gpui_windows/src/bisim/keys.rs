@@ -7,24 +7,35 @@
 //! the extended-key flag (bit 24 of the message's `lParam`): the arrows,
 //! Insert, Delete, Home, End, Page Up and Page Down beside the number pad,
 //! and the number pad's Enter, are extended keys; the number pad's own keys
-//! with Num Lock off are not. Caps Lock, Print Screen and Pause are named
-//! too, for a key-down that is dispatched for them at all.
+//! with Num Lock off are not. The key between Shift and Z on an ISO
+//! keyboard (`VK_OEM_102`, a browser's `IntlBackslash`), which the
+//! keystroke names by the character the layout types there (`\` on US,
+//! `<` on German), is named too. Caps Lock, Print Screen, Pause, Scroll
+//! Lock, Num Lock, the media keys (play and pause, stop, next and previous
+//! track) and the volume keys (mute, down, up) are named for a key-down
+//! that is dispatched for them at all, by virtual key whatever the
+//! extended-key flag says.
 //!
 //! Only the name is added: the keystroke and the events dispatched stay as
-//! they were, unless the app asked for key-downs for Caps Lock, Print Screen
-//! and Pause (`gpui::bisim_keys::set_lock_key_downs`), which the platform
-//! otherwise dispatches none of: then `lock_key_down` dispatches one, after
-//! Caps Lock's change of the modifiers. Whether Windows sends a window Print
-//! Screen's key-down at all was not seen (its screenshot shortcut may take
-//! it, leaving the window its key-up); no key-down is made of a key-up.
+//! they were, unless the app asked for key-downs for the keys the platform
+//! otherwise dispatches none of (`lock_key`: those above from Caps Lock on,
+//! and `VK_OEM_102` on a layout that types nothing there;
+//! `gpui::bisim_keys::set_lock_key_downs`): then `lock_key_down` dispatches
+//! one, after Caps Lock's change of the modifiers. One a handler takes ends
+//! there; one none takes goes on to Windows' default, which acts on a media
+//! or volume key as before. Whether Windows sends a window Print Screen's
+//! key-down at all was not seen (its screenshot shortcut may take it,
+//! leaving the window its key-up); no key-down is made of a key-up.
 
 use gpui::{KeyDownEvent, Keystroke, PlatformInput};
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     VIRTUAL_KEY, VK_ADD, VK_CAPITAL, VK_CLEAR, VK_DECIMAL, VK_DELETE, VK_DIVIDE, VK_DOWN, VK_END,
-    VK_HOME, VK_INSERT, VK_LEFT, VK_MULTIPLY, VK_NEXT, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2,
-    VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_PAUSE,
-    VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SNAPSHOT, VK_SUBTRACT, VK_UP,
+    VK_HOME, VK_INSERT, VK_LEFT, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK,
+    VK_MEDIA_STOP, VK_MULTIPLY, VK_NEXT, VK_NUMLOCK, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2,
+    VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6, VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_OEM_102,
+    VK_PAUSE, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SCROLL, VK_SNAPSHOT, VK_SUBTRACT, VK_UP,
+    VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
 
 /// The physical key of a key-down of `vkey` with `lparam`, where the
@@ -61,29 +72,44 @@ pub(crate) fn physical_key(vkey: VIRTUAL_KEY, lparam: LPARAM) -> Option<&'static
         VK_UP if !extended => "numpad8",
         VK_PRIOR if !extended => "numpad9",
         VK_DELETE if !extended => "numpaddecimal",
-        VK_CAPITAL => "capslock",
-        VK_SNAPSHOT => "printscreen",
-        VK_PAUSE => "pause",
-        _ => return None,
+        VK_OEM_102 => "intlbackslash",
+        other => return lock_key(other),
     })
 }
 
 /// The name of a key the platform dispatches no key-down for: Caps Lock,
-/// Print Screen and Pause.
+/// Print Screen, Pause, Scroll Lock, Num Lock, the media and volume keys,
+/// and the ISO key between Shift and Z on a layout that types nothing
+/// there (one that types a character there gets its key-down as any key,
+/// named by `physical_key`).
 pub(crate) fn lock_key(vkey: VIRTUAL_KEY) -> Option<&'static str> {
     Some(match vkey {
         VK_CAPITAL => "capslock",
         VK_SNAPSHOT => "printscreen",
         VK_PAUSE => "pause",
+        VK_SCROLL => "scrolllock",
+        VK_NUMLOCK => "numlock",
+        VK_MEDIA_PLAY_PAUSE => "mediaplaypause",
+        VK_MEDIA_STOP => "mediastop",
+        VK_MEDIA_NEXT_TRACK => "mediatracknext",
+        VK_MEDIA_PREV_TRACK => "mediatrackprevious",
+        VK_VOLUME_MUTE => "audiovolumemute",
+        VK_VOLUME_DOWN => "audiovolumedown",
+        VK_VOLUME_UP => "audiovolumeup",
+        VK_OEM_102 => "intlbackslash",
         _ => return None,
     })
 }
 
-/// Dispatches a key-down for Caps Lock, Print Screen or Pause when the app
-/// asked for them (`gpui::bisim_keys::set_lock_key_downs`): the key's name
+/// Dispatches a key-down for a key `lock_key` names (Caps Lock, Print
+/// Screen, Pause, Scroll Lock, Num Lock, the media and volume keys, the ISO
+/// key) when the app asked for them
+/// (`gpui::bisim_keys::set_lock_key_downs`): the key's name
 /// as its keystroke's `key` and as its physical key, the modifiers held, no
-/// character. `Some(0)` when a handler took it; `Some(1)` when none did, and
-/// for any other key or while not asked, so Windows' default runs as before.
+/// character. `Some(0)` when a handler took it, so Windows' default does not
+/// run (a media or volume key the app took does not play, pause or change
+/// the volume); `Some(1)` when none did, and for any other key or while not
+/// asked, so Windows' default runs as before.
 pub(crate) fn lock_key_down(
     window: &crate::WindowsWindowInner,
     wparam: WPARAM,
@@ -129,10 +155,35 @@ mod tests {
     use windows::Win32::Foundation::LPARAM;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         VIRTUAL_KEY, VK_8, VK_A, VK_ADD, VK_CAPITAL, VK_CLEAR, VK_DECIMAL, VK_DELETE, VK_DIVIDE,
-        VK_DOWN, VK_END, VK_F5, VK_HOME, VK_INSERT, VK_LEFT, VK_MULTIPLY, VK_NEXT, VK_NUMPAD0,
-        VK_NUMPAD8, VK_OEM_2, VK_PAUSE, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SNAPSHOT, VK_SUBTRACT,
-        VK_UP,
+        VK_DOWN, VK_END, VK_F5, VK_HOME, VK_INSERT, VK_LEFT, VK_MEDIA_NEXT_TRACK,
+        VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MEDIA_STOP, VK_MULTIPLY, VK_NEXT, VK_NUMLOCK,
+        VK_NUMPAD0, VK_NUMPAD8, VK_OEM_2, VK_OEM_102, VK_PAUSE, VK_PRIOR, VK_RETURN, VK_RIGHT,
+        VK_SCROLL, VK_SNAPSHOT, VK_SUBTRACT, VK_UP, VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
     };
+
+    /// The keys named by virtual key alone, and their names.
+    const NAMED_ALONE: [(VIRTUAL_KEY, &str); 10] = [
+        (VK_OEM_102, "intlbackslash"),
+        (VK_SCROLL, "scrolllock"),
+        (VK_NUMLOCK, "numlock"),
+        (VK_MEDIA_PLAY_PAUSE, "mediaplaypause"),
+        (VK_MEDIA_STOP, "mediastop"),
+        (VK_MEDIA_NEXT_TRACK, "mediatracknext"),
+        (VK_MEDIA_PREV_TRACK, "mediatrackprevious"),
+        (VK_VOLUME_MUTE, "audiovolumemute"),
+        (VK_VOLUME_DOWN, "audiovolumedown"),
+        (VK_VOLUME_UP, "audiovolumeup"),
+    ];
+
+    #[test]
+    fn the_intl_backslash_and_lock_and_media_keys_are_named() {
+        // With and without the extended-key flag: a keyboard sets it for
+        // Num Lock and the media and volume keys, not for the ISO key.
+        for (vkey, name) in NAMED_ALONE {
+            assert_eq!(press(vkey, false), Some(name), "{vkey:?}");
+            assert_eq!(press(vkey, true), Some(name), "{vkey:?} extended");
+        }
+    }
 
     fn press(vkey: VIRTUAL_KEY, extended: bool) -> Option<&'static str> {
         // A first press of one repeat, with its scan code's bits set as a
@@ -185,7 +236,11 @@ mod tests {
         assert_eq!(press(VK_PAUSE, false), Some("pause"));
         // The keys a key-down is made for when the app asks, by the same
         // names; no other.
-        for vkey in [VK_CAPITAL, VK_SNAPSHOT, VK_PAUSE] {
+        for vkey in [VK_CAPITAL, VK_SNAPSHOT, VK_PAUSE]
+            .into_iter()
+            .chain(NAMED_ALONE.map(|(vkey, _)| vkey))
+        {
+            assert!(lock_key(vkey).is_some(), "{vkey:?}");
             assert_eq!(lock_key(vkey), press(vkey, false), "{vkey:?}");
         }
         for vkey in [VK_NUMPAD8, VK_RETURN, VK_A, VK_F5, VK_UP] {
