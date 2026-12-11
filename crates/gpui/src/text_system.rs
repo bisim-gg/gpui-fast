@@ -56,7 +56,7 @@ pub const SUBPIXEL_VARIANTS_Y: u8 = 1;
 /// baseline, where Chrome puts an underline up to 2 px thick (Bisim, docs/bisim.md).
 pub fn underline_y_offset(line_height: Pixels, ascent: Pixels, descent: Pixels) -> Pixels {
     let padding_top = (line_height - ascent - descent) / 2.;
-    padding_top + ascent + px(1.)
+    padding_top + ascent + px(1.) // bisim: under the baseline, as Chrome
 }
 
 const MAX_REPORTED_MISSING_GLYPHS: usize = 1024;
