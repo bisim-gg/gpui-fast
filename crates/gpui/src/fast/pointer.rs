@@ -105,11 +105,7 @@ thread_local! {
 /// its element off the pointer (or onto it) would otherwise flip it and draw at the display's
 /// rate for as long as the pointer rests. Such an element settles as it painted, and the next
 /// input or frame takes it on as before.
-fn settle(
-    window: &mut Window,
-    view: crate::EntityId,
-    subtrees: &[crate::GlobalElementId],
-) {
+fn settle(window: &mut Window, view: crate::EntityId, subtrees: &[crate::GlobalElementId]) {
     let id = window.handle.window_id();
     let frame = window.fast_layers.frame;
     let allowed = SETTLED_IN.with(|settled| {
@@ -125,7 +121,8 @@ fn settle(
     if !allowed {
         return;
     }
-    let subtrees: smallvec::SmallVec<[crate::GlobalElementId; 2]> = subtrees.iter().cloned().collect();
+    let subtrees: smallvec::SmallVec<[crate::GlobalElementId; 2]> =
+        subtrees.iter().cloned().collect();
     window.on_next_frame(move |window, cx| {
         crate::fast::retained::invalidate_retained_subtrees(window, &subtrees);
         cx.notify(view);

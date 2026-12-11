@@ -285,8 +285,8 @@ mod hover_style_after_window_exit {
 mod hover_after_a_view_change {
     use crate::prelude::FluentBuilder as _;
     use crate::{
-        AnyWindowHandle, AppContext, Context, Hsla, InteractiveElement, IntoElement,
-        ParentElement, Pixels, Render, Styled, TestAppContext, Window, canvas, div, point, px,
+        AnyWindowHandle, AppContext, Context, Hsla, InteractiveElement, IntoElement, ParentElement,
+        Pixels, Render, Styled, TestAppContext, Window, canvas, div, point, px,
     };
     use std::{cell::Cell, rc::Rc};
 
@@ -372,7 +372,11 @@ mod hover_after_a_view_change {
             assert_eq!(window.simulate_next_frame(cx), 1, "one more frame");
         })
         .unwrap();
-        assert_eq!(seen.color.get(), Some(black()), "the hover text colour, with no move");
+        assert_eq!(
+            seen.color.get(),
+            Some(black()),
+            "the hover text colour, with no move"
+        );
 
         // Settled: nothing more is asked for.
         cx.update_window(any, |_, window, cx| {
@@ -405,7 +409,10 @@ mod hover_after_a_view_change {
         let seen = Seen::default();
         let window = cx.add_window({
             let seen = seen.clone();
-            move |_, _| Tabs { chosen: false, seen }
+            move |_, _| Tabs {
+                chosen: false,
+                seen,
+            }
         });
         let any = AnyWindowHandle::from(window);
         // The pointer starts away from the tab (the first frame is drawn with it at the
@@ -441,7 +448,11 @@ mod hover_after_a_view_change {
                 cx.notify();
             })
             .unwrap();
-        assert_eq!(seen.color.get(), Some(white()), "laid out with the state it was clicked with");
+        assert_eq!(
+            seen.color.get(),
+            Some(white()),
+            "laid out with the state it was clicked with"
+        );
         cx.update_window(any, |_, window, cx| {
             assert_eq!(window.simulate_next_frame(cx), 1, "one more frame");
         })
