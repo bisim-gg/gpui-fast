@@ -302,6 +302,22 @@ prints Persian test strings, which the console's code page cannot.
   again and notifies its view. One correction a frame, and none in the frame
   right after one, so a hover style that moves its element off the pointer
   settles as it painted instead of drawing at the display's rate.
+- **A picture's edge sampled from the picture alone**
+  (`gpui_windows::bisim::atlas_gutter`, Windows only; 2026-12-10): the
+  atlas packs tiles side by side and a picture is sampled linearly, so a
+  picture drawn larger than its pixels, or at a position that is not a whole
+  pixel, took part of the texel beyond its edge into its edge column: the
+  neighbouring tile's (another picture, a mask) or, at the atlas's edge, the
+  opposite edge's (the sampler wraps). A clear edge showed a faint 1 px line
+  of whatever lay beside it (Add Emoji's stage in the Persian interface, down
+  the dim at the picture's clear side), and an opaque edge could fade. Each
+  picture's tile (`Polychrome`) is now allocated with a 1 px gutter that
+  repeats its edge pixels, its bounds the picture's inside it, so sampling
+  past the edge reads the edge again, as a browser clamps a picture to its
+  own edge. Glyph tiles keep upstream's packing (drawn on whole pixels at
+  their own size). Pictures are still uploaded and blended with straight
+  alpha: a clear pixel's own colour still bleeds into a picture drawn at
+  another size, unless the app gives clear pixels their neighbours' colour.
 - **Spaces and punctuation in Persian text in its letters' font**
   (`gpui_windows::bisim::neutrals`, Windows only, opt-in; 2026-12-10):
   DirectWrite draws a character in the chosen font whenever that font has
@@ -566,6 +582,7 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui_windows/src/fast/frame.rs`, performance monitor | `FrameState::bisim_monitor` (`bisim::monitor::GpuTimer`, empty until the monitor is on); the first line of `draw_scene_masked`'s batch loop is `bisim::monitor::mark` | each batch's kind of work, timed on the GPU while the monitor is on |
 | `crates/gpui_windows/src/directx_renderer.rs` | `present` holds the guard `bisim::monitor::presenting` from its first line | ends the frame's GPU timing, reads the frame three back (one not finished then is read as the next frame begins), counts the GPU memory when due, and reports it after the swap chain's present with that call's time and the main thread's cycles in it |
 | `crates/gpui_windows/src/directx_atlas.rs` | `DirectXAtlasTextures`' three texture lists, `DirectXAtlasTexture`, and its `bytes_per_pixel` and `allocator` are `pub(crate)` | the monitor counts the atlas's texture bytes |
+| `crates/gpui_windows/src/directx_atlas.rs`, picture edges | `DirectXAtlasTexture::allocate` allocates `bisim::atlas_gutter::outer` and returns `bisim::atlas_gutter::inset(tile)`; `DirectXAtlasTextures::allocate` pushes a texture of the outer size; `DirectXAtlasTexture::upload` uploads `bisim::atlas_gutter::padded`'s bounds and pixels when there are some (two lines) | a picture's edge sampled from the picture alone |
 | `crates/gpui_windows/src/fast/layers/tile_cache.rs` | `TileCache`'s `tiles` and `pool`, `Tile` and its `texture`, `TileTexture::size` and `tile_bytes` are `pub(crate)` | the monitor counts the scroll layers' tile bytes |
 | `crates/gpui/src/app.rs`, keystroke details | `KeystrokeEvent::is_held`, `prefer_character_input` and `physical_key`, each documented by a link to `crate::bisim_keys` | what a keystroke tells of its key press |
 | `crates/gpui/src/window.rs`, keystroke details | `dispatch_key_event` reads the key press's details once (`bisim::keys::KeyFacts::of`, a `bisim_key` local) and hands them on: a `bisim_key` parameter of `dispatch_keystroke_interceptors`, `dispatch_keystroke_observers` and `finish_dispatch_key_event`, and three field lines in each `KeystrokeEvent` literal; `replay_pending_input` hands on `KeyFacts::default()` | interceptors and observers get the key-down's held flag and preference, and the physical key its platform named |
@@ -588,7 +605,7 @@ New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `chips.rs`, `decoratio
 `direction.rs`, `frame_clock.rs`, `glass.rs`, `glide.rs`, `keys.rs`, `letter_spacing.rs`,
 `line_notes.rs`, `monitor.rs`, `moving_image.rs`, `pointer.rs`, `reorder.rs`, `run_size.rs`, `smooth_scroll.rs`, `snap.rs`,
 `text_direction.rs`, `text_hit.rs`, `toast.rs`, `tooltip.rs`, `tests/`),
-`crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `chips.rs` (tests only), `glass/mod.rs`,
+`crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `atlas_gutter.rs`, `chips.rs` (tests only), `glass/mod.rs`,
 `glass/glass.hlsl`, `glass/tests.rs`, `kerning.rs` (tests only), `keys.rs`, `letter_spacing.rs` (tests only),
 `monitor.rs`, `monitor/tests.rs`, `neutrals.rs`, `pointer.rs`, `run_size.rs`, `shape.rs`,
 `toast.rs`, `underline.rs` (tests only), `wheel_settings.rs`),
@@ -3013,6 +3030,13 @@ goes beside it, as a key-down's physical key does (`bisim_keys`):
   muted in the frame asked for once it is not; a hover style that moves its
   element off the pointer corrected once, then at rest; the gpui-kit#4072
   overlay's row hovered in the frame asked for, without a refresh.
+- Picture edges: `cargo test -p gpui_windows --lib atlas_gutter` (the
+  gutter repeats the edge; only pictures get one) and `cargo test -p
+  gpui_windows --lib a_picture_drawn_larger` (on Direct3D 11, hardware or
+  WARP): a clear picture and an opaque one packed beside it, each drawn
+  7.5 times its size at 10.2 px, the clear one shows nothing of the opaque
+  one (without the gutter its corner pixel took red 16) and the opaque one
+  is red to its edge pixels.
 - Spaces in Persian text: `cargo test -p gpui_windows --lib
   bisim::neutrals`: the stretches found beside Persian letters (across a
   bidi control, not between Latin words or digits); What's New's line at

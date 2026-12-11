@@ -14,11 +14,13 @@
 //! (`letter_spacing`, tests only). A toast takes the picture and the staying
 //! an app gave it (`toast`, for `gpui::bisim_toast`). A family marked
 //! ` +rtl-neutrals` draws the spaces and punctuation of its right-to-left
-//! text in that text's font (`neutrals`). Kerning (`kerning`) and the
+//! text in that text's font (`neutrals`). A picture's tile in the atlas has
+//! a gutter repeating its edge (`atlas_gutter`). Kerning (`kerning`) and the
 //! underline's place (`underline`) are checked against Chrome's (tests only).
 //! Everything Bisim changes in gpui-fast is listed in `docs/bisim.md`.
 
 pub(crate) mod app_fonts;
+pub(crate) mod atlas_gutter;
 #[cfg(test)]
 mod chips;
 pub(crate) mod glass;
