@@ -322,9 +322,11 @@ prints Persian test strings, which the console's code page cannot.
 - **Keystroke details** (`bisim::keys`, ours, exported as
   `gpui::bisim_keys`): `KeystrokeEvent`, what keystroke interceptors and
   observers get, gains `is_held`, `prefer_character_input` and
-  `physical_key`. Key-downs for Caps Lock, Print Screen and Pause, which
-  Windows' platform dispatches none of, only for an app that asks (opt-in,
-  Bisim's app does). See [Keystroke details](#keystroke-details).
+  `physical_key`. Key-downs for Caps Lock, Print Screen, Pause, Scroll
+  Lock, Num Lock, the media and volume keys and the ISO key on a layout
+  that types nothing there, which Windows' platform dispatches none of,
+  only for an app that asks (opt-in, Bisim's app does). See
+  [Keystroke details](#keystroke-details).
 - **Moving pictures at their own pace** (`bisim::moving_image`, ours,
   2026-12-10): `img` showing a picture of more than one frame (a GIF, an
   animated WebP) wakes the view holding it once a frame, when the frame's
@@ -500,7 +502,7 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/app.rs`, keystroke details | `KeystrokeEvent::is_held`, `prefer_character_input` and `physical_key`, each documented by a link to `crate::bisim_keys` | what a keystroke tells of its key press |
 | `crates/gpui/src/window.rs`, keystroke details | `dispatch_key_event` reads the key press's details once (`bisim::keys::KeyFacts::of`, a `bisim_key` local) and hands them on: a `bisim_key` parameter of `dispatch_keystroke_interceptors`, `dispatch_keystroke_observers` and `finish_dispatch_key_event`, and three field lines in each `KeystrokeEvent` literal; `replay_pending_input` hands on `KeyFacts::default()` | interceptors and observers get the key-down's held flag and preference, and the physical key its platform named |
 | `crates/gpui/src/gpui.rs`, keystroke details | `pub use bisim::keys as bisim_keys;` | public API |
-| `crates/gpui_windows/src/events.rs`, keystroke details | `handle_keydown_msg` dispatches inside `gpui::bisim_keys::with_physical_key`, the key named by `bisim::keys::physical_key` (two lines in place of one); a key with no key-down returns `bisim::keys::lock_key_down` in place of `Some(1)`, and one line after the dispatch takes `bisim::keys::caps_lock_down` | the number pad's keys named on Windows; key-downs for Caps Lock, Print Screen and Pause for an app that asks |
+| `crates/gpui_windows/src/events.rs`, keystroke details | `handle_keydown_msg` dispatches inside `gpui::bisim_keys::with_physical_key`, the key named by `bisim::keys::physical_key` (two lines in place of one); a key with no key-down returns `bisim::keys::lock_key_down` in place of `Some(1)`, and one line after the dispatch takes `bisim::keys::caps_lock_down` | the number pad's keys and the ISO key (`intlbackslash`) named on Windows; key-downs for Caps Lock, Print Screen, Pause, Scroll Lock, Num Lock, the media and volume keys and the ISO key on a layout that types nothing there, for an app that asks |
 | `crates/gpui/src/elements/div.rs`, the pointer leaving | `register_tooltip_mouse_handlers` registers `bisim::tooltip::end_on_exit` (one line) | a tooltip, shown or waiting to show, ends as the pointer leaves the window |
 | `crates/gpui/src/gpui.rs`, the pointer leaving | `pub use bisim::pointer as bisim_pointer;` | public API |
 | `crates/gpui_windows/src/events.rs`, the pointer leaving | `WM_MOUSELEAVE` and `WM_NCMOUSELEAVE` hand the message and upstream's answer to `bisim::pointer::leave`; `start_tracking_mouse` asks `bisim::pointer::tracking` for its flags, and is `pub(crate)` so `leave` can arm the tracking again | `MouseExited` when the real cursor is off the window; the tracking armed again at once when it is still on it; no tracking of the real cursor while the pointer is posted |
@@ -2215,21 +2217,35 @@ Shift and 8). So `KeystrokeEvent` gains:
   extended-key flag, which Windows sets for those beside the number pad
   and for its Enter. Input sent without that flag (a tool that posts
   `WM_KEYDOWN` for an arrow without bit 24) reads as the number pad's.
-  `capslock`, `printscreen` and `pause` name those keys for a key-down
-  dispatched for them. Other platforms leave it `None`.
+  `intlbackslash` names the ISO key between Shift and Z (`VK_OEM_102`),
+  which the keystroke names by the layout's character there (`\` on US,
+  `<` on German), a browser's `IntlBackslash` (since 2026-12-10).
+  `capslock`, `printscreen`, `pause`, `scrolllock`, `numlock`,
+  `mediaplaypause`, `mediastop`, `mediatracknext`, `mediatrackprevious`,
+  `audiovolumemute`, `audiovolumedown` and `audiovolumeup` name those keys
+  for a key-down dispatched for them, by virtual key whatever the
+  extended-key flag says. Other platforms leave it `None`.
 
 Windows' platform dispatches no key-down for Caps Lock (only a change of
-the modifiers, `capslock` in `ModifiersChangedEvent`), Print Screen or
-Pause (`MapVirtualKeyW` gives no character, so they get no key), where a
-browser's `keydown` has `CapsLock` and `Pause`. An app that wants them calls
+the modifiers, `capslock` in `ModifiersChangedEvent`), Print Screen, Pause,
+Scroll Lock, Num Lock, the media and volume keys, or the ISO key on a
+layout that types nothing there (`MapVirtualKeyW` gives no character, so
+they get no key), where a browser's `keydown` has `CapsLock`, `Pause`,
+`ScrollLock` and the rest. An app that wants them calls
 `gpui::bisim_keys::set_lock_key_downs(true)` (process-wide, off by
 default): `gpui_windows` then dispatches a key-down for each
 (`bisim::keys::lock_key_down`), its keystroke's `key` and its physical key
-the key's name (`capslock`, `printscreen`, `pause`), the modifiers held, no
-character, `is_held` from the message; Caps Lock's change of the modifiers
-is dispatched first, as before, and its key-down after it whether or not a
+the key's name (`capslock`, `printscreen`, `pause`, `scrolllock`,
+`numlock`, `mediaplaypause`, `mediastop`, `mediatracknext`,
+`mediatrackprevious`, `audiovolumemute`, `audiovolumedown`,
+`audiovolumeup`, `intlbackslash`), the modifiers held, no character,
+`is_held` from the message; Caps Lock's change of the modifiers is
+dispatched first, as before, and its key-down after it whether or not a
 handler took the change (`caps_lock_down`). A handler that takes one
-keeps Windows' default from running, as for any key. Off, nothing reaches a
+keeps Windows' default from running, as for any key: a media or volume
+key the app takes does not play, pause or change the volume, and one no
+handler takes goes on to `DefWindowProc`, which acts on it as before
+(2026-12-10). Off, nothing reaches a
 handler that did not before: such a key-down ends a pending multi-key
 binding and reaches every key handler, which an app written for upstream
 does not expect. Whether Windows sends a window Print Screen's key-down at

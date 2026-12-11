@@ -15,14 +15,19 @@
 //!   characters they type (`8`, `*`) or, with Num Lock off, as the keys they
 //!   stand for (`up`, `home`), so it names them: `numpad0` to `numpad9`,
 //!   `numpaddecimal`, `numpadadd`, `numpadsubtract`, `numpadmultiply`,
-//!   `numpaddivide` and `numpadenter`. `capslock`, `printscreen` and `pause`
-//!   name those keys when a key-down for them is dispatched at all. Only
-//!   Windows names a physical key; elsewhere it is `None`.
+//!   `numpaddivide` and `numpadenter`. `intlbackslash` names the ISO key
+//!   between Shift and Z, which the keystroke names by the layout's
+//!   character there. `capslock`, `printscreen`, `pause`, `scrolllock`,
+//!   `numlock`, `mediaplaypause`, `mediastop`, `mediatracknext`,
+//!   `mediatrackprevious`, `audiovolumemute`, `audiovolumedown` and
+//!   `audiovolumeup` name those keys when a key-down for them is dispatched
+//!   at all. Only Windows names a physical key; elsewhere it is `None`.
 //!
 //! The Windows platform dispatches no key-down for Caps Lock (a change of
-//! the modifiers' state only), Print Screen or Pause (no key). An app that
-//! wants them, as a browser's `keydown` has them, asks with
-//! [`set_lock_key_downs`]; nobody else gets them.
+//! the modifiers' state only), Print Screen, Pause, Scroll Lock, Num Lock,
+//! the media and volume keys, or the ISO key on a layout that types nothing
+//! there (no key). An app that wants them, as a browser's `keydown` has
+//! them, asks with [`set_lock_key_downs`]; nobody else gets them.
 //!
 //! The first two come from the [`KeyDownEvent`]. The physical key does not
 //! travel on the event, whose fields every platform and many tests fill: a
@@ -78,23 +83,31 @@ pub fn with_physical_key<R>(
     dispatch(input)
 }
 
-/// Whether an app asked for key-downs for Caps Lock, Print Screen and Pause.
+/// Whether an app asked for key-downs for Caps Lock, Print Screen, Pause and
+/// the other keys the platform dispatches none of ([`set_lock_key_downs`]).
 static LOCK_KEY_DOWNS: AtomicBool = AtomicBool::new(false);
 
-/// Asks for a key-down for Caps Lock, Print Screen and Pause where the
-/// platform otherwise dispatches none (Windows: Caps Lock only changes the
-/// modifiers' state, and the other two have no key). Each has the key's name
-/// (`capslock`, `printscreen`, `pause`) as its keystroke's `key` and as its
-/// physical key, the modifiers held, and no character; Caps Lock's change
-/// of the modifiers is still dispatched, before it. Off by default: such a
+/// Asks for a key-down for the keys the platform otherwise dispatches none
+/// of (Windows: Caps Lock only changes the modifiers' state; Print Screen,
+/// Pause, Scroll Lock, Num Lock, the media and volume keys, and the ISO key
+/// on a layout that types nothing there have no key). Each has the key's
+/// name (`capslock`, `printscreen`, `pause`, `scrolllock`, `numlock`,
+/// `mediaplaypause`, `mediastop`, `mediatracknext`, `mediatrackprevious`,
+/// `audiovolumemute`, `audiovolumedown`, `audiovolumeup`, `intlbackslash`)
+/// as its keystroke's `key` and as its physical key, the modifiers held,
+/// and no character; Caps Lock's change of the modifiers is still
+/// dispatched, before it. One a handler takes keeps the platform's own
+/// action from running (Windows plays, pauses or changes the volume for an
+/// untaken media or volume key, as before). Off by default: such a
 /// key-down reaches every handler and ends a pending multi-key binding,
 /// which an app written for upstream does not expect. For the whole process.
 pub fn set_lock_key_downs(on: bool) {
     LOCK_KEY_DOWNS.store(on, Ordering::Relaxed);
 }
 
-/// Whether an app asked for key-downs for Caps Lock, Print Screen and Pause
-/// ([`set_lock_key_downs`]). For platform crates.
+/// Whether an app asked for key-downs for Caps Lock, Print Screen, Pause and
+/// the other keys the platform dispatches none of ([`set_lock_key_downs`]).
+/// For platform crates.
 pub fn lock_key_downs() -> bool {
     LOCK_KEY_DOWNS.load(Ordering::Relaxed)
 }
