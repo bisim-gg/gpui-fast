@@ -12,6 +12,12 @@
 //! is the cut moved: a binary search over how many characters to keep,
 //! shaping each candidate. Text whose shaped width is no more than the sum,
 //! which is most Latin text, is truncated exactly as the line wrapper did.
+//!
+//! The sum can also be wider than the shaped text: kerned Latin pairs, or
+//! Persian letters joined. So text is first shaped whole, and only cut when
+//! that does not fit: on one line, and (Bisim, 2026-12-11) clamped to lines,
+//! where text whose kerned rows just filled its lines lost its last word to
+//! an ellipsis since kerning came on.
 
 use crate::text_system::{update_runs_after_middle_truncation, update_runs_after_truncation};
 use crate::{Pixels, SharedString, TextRun, TruncateFrom, Window, WrappedLine};
@@ -134,7 +140,7 @@ fn last_chars(text: &str, count: usize) -> usize {
 
 /// Whether `text` shaped with `runs` fits in `room`. Text that cannot be
 /// shaped is taken to fit, so it is left as it is.
-fn fits(
+pub(crate) fn fits(
     text: &SharedString,
     runs: &[TextRun],
     room: Room,

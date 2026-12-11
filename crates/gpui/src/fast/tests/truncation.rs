@@ -19,8 +19,14 @@ const WIDENED: char = '：';
 const TEXT: &str = "产品：余额通：港币：赎回金额：到账账户：综合账户：完成";
 
 /// The no-op text system, every character 0.6 em wide, except that
-/// [`WIDENED`] takes half an em more in any line longer than itself.
+/// [`WIDENED`] takes half an em more in any line longer than itself, and an
+/// ASCII letter a fifth less of its own width (kerning, which tightens Latin
+/// pairs, so a Latin line is narrower than its characters shaped alone).
 struct ContextualTextSystem(NoopTextSystem);
+
+/// How much narrower than alone [`ContextualTextSystem`] sets an ASCII
+/// letter in a line, as a share of its 0.6 em.
+const TIGHTENED: f32 = 0.2;
 
 impl PlatformTextSystem for ContextualTextSystem {
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
@@ -74,6 +80,9 @@ impl PlatformTextSystem for ContextualTextSystem {
             if text[glyph.index..].starts_with(WIDENED) {
                 shift += font_size * 0.5;
             }
+            if text[glyph.index..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+                shift -= font_size * 0.6 * TIGHTENED;
+            }
         }
         layout.width += shift;
         layout
@@ -92,9 +101,10 @@ enum Overflow {
     TwoLines,
 }
 
-/// [`TEXT`] in a box of a given width, truncated as `overflow` says, which
+/// A text in a box of a given width, truncated as `overflow` says, which
 /// keeps its layout for the test to look at.
 struct Truncated {
+    text: &'static str,
     width: Pixels,
     overflow: Overflow,
     layout: Rc<RefCell<Option<TextLayout>>>,
@@ -102,7 +112,7 @@ struct Truncated {
 
 impl Render for Truncated {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let text = StyledText::new(TEXT);
+        let text = StyledText::new(self.text);
         *self.layout.borrow_mut() = Some(text.layout().clone());
         let overflow = self.overflow;
         div()
@@ -128,8 +138,18 @@ impl Render for Truncated {
 /// The lines [`TEXT`] was truncated to in a box `width` wide, each with the
 /// width of the last line it wraps into.
 fn truncated(width: f32, overflow: Overflow) -> Vec<(String, Pixels, usize)> {
+    truncated_text(TEXT, width, overflow)
+}
+
+/// [`truncated`] for any text.
+fn truncated_text(
+    text: &'static str,
+    width: f32,
+    overflow: Overflow,
+) -> Vec<(String, Pixels, usize)> {
     let mut cx = TestAppContext::with_text_system(Arc::new(ContextualTextSystem(NoopTextSystem)));
     let window: WindowHandle<Truncated> = cx.add_window(move |_, _| Truncated {
+        text,
         width: px(width),
         overflow,
         layout: Default::default(),
@@ -238,4 +258,59 @@ fn text_that_fits_once_shaped_is_not_truncated() {
     let lines = truncated(1000., Overflow::End);
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0].0, TEXT);
+}
+
+/// Four Latin words. At 16 px a character alone is 9.6 px and a letter in a
+/// line 7.68: two words and the space after them take 157.44 px kerned, the
+/// sum of their characters 182.4, and three words 226.56 kerned.
+const KERNED: &str = "aaaaaaaaa bbbbbbbbb ccccccccc ddddddddd";
+
+/// Clamped text whose kerned rows fill its lines is left whole: the line
+/// wrapper's unkerned sum wrapped it onto four rows and cut it to two with
+/// an ellipsis (Bisim's embed descriptions and invite cards, 2026-12-11).
+#[test]
+fn clamped_text_that_fits_once_kerned_is_not_truncated() {
+    let lines = truncated_text(KERNED, 176., Overflow::TwoLines);
+    let [(text, last_line_width, line_count)] = &lines[..] else {
+        panic!("the text should be one wrapped line: {lines:?}");
+    };
+    assert_eq!(text, KERNED, "{lines:?}");
+    assert_eq!(*line_count, 2, "{lines:?}");
+    assert!(*last_line_width <= px(176.), "{lines:?}");
+}
+
+/// Clamped text that does not fit is still cut: kerned, a 128 px row holds
+/// one of these words, and four do not fit two rows.
+#[test]
+fn clamped_kerned_text_that_overflows_is_still_cut() {
+    let lines = truncated_text(KERNED, 128., Overflow::TwoLines);
+    let [(text, last_line_width, line_count)] = &lines[..] else {
+        panic!("the text should be one wrapped line: {lines:?}");
+    };
+    assert!(
+        text.ends_with('…') && text.len() < KERNED.len(),
+        "{lines:?}"
+    );
+    assert!(*line_count <= 2, "{lines:?}");
+    assert!(*last_line_width <= px(128.), "{lines:?}");
+}
+
+/// A Persian paragraph, right to left, far longer than two rows.
+const PERSIAN: &str = "این متن فارسی بسیار طولانی است و در دو سطر جا نمی‌شود و باید کوتاه شود";
+
+/// Clamped right to left text that overflows its lines ends in an ellipsis
+/// (at its logical end), within its rows: the whole text is shaped and
+/// wrapped first now, so its rows' widths are read before any cut.
+#[test]
+fn clamped_persian_text_that_overflows_ends_in_an_ellipsis() {
+    let lines = truncated_text(PERSIAN, 192., Overflow::TwoLines);
+    let [(text, last_line_width, line_count)] = &lines[..] else {
+        panic!("the text should be one wrapped line: {lines:?}");
+    };
+    assert!(
+        text.ends_with('…') && text.len() < PERSIAN.len(),
+        "{lines:?}"
+    );
+    assert!(*line_count <= 2, "{lines:?}");
+    assert!(*last_line_width <= px(192.), "{lines:?}");
 }

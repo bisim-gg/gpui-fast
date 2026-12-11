@@ -449,28 +449,36 @@ fn measure_text(
         if let Some(max_lines) = text_style.line_clamp
             && let Some(wrap_width) = wrap_width
         {
-            let truncated = line_wrapper.truncate_wrapped_line(
-                text.clone(),
-                wrap_width,
-                max_lines,
-                &truncation_affix,
-                runs,
-                truncate_from,
-            );
             let room = Room::Lines {
                 wrap_width,
                 max_lines: max_lines.max(1),
             };
-            truncation::fit(
-                text,
-                runs,
-                truncated,
-                &truncation_affix,
-                truncate_from,
-                room,
-                font_size,
-                window,
-            )
+            if truncation::fits(text, runs, room, font_size, window) {
+                // Shaped and wrapped, the text fits its lines. The line
+                // wrapper's sum of characters shaped one at a time can be
+                // wider (kerned Latin pairs, joined Persian letters), so it
+                // would cut text that fits (Bisim, 2026-12-11).
+                (text.clone(), Cow::Borrowed(runs))
+            } else {
+                let truncated = line_wrapper.truncate_wrapped_line(
+                    text.clone(),
+                    wrap_width,
+                    max_lines,
+                    &truncation_affix,
+                    runs,
+                    truncate_from,
+                );
+                truncation::fit(
+                    text,
+                    runs,
+                    truncated,
+                    &truncation_affix,
+                    truncate_from,
+                    room,
+                    font_size,
+                    window,
+                )
+            }
         } else if let Some(unclipped) = window
             .text_system()
             .shape_text(text.clone(), font_size, runs, None, None)

@@ -362,7 +362,15 @@ prints Persian test strings, which the console's code page cannot.
   the other three (one line in `apply_font_features`), and a font's
   `FontFeatures` with `kern` 0 turns it off. Right-to-left runs are still
   placed by HarfBuzz, which kerns by default too: the widths they are checked
-  against agree, so none falls back to DirectWrite's glyphs. Still unlike a
+  against agree, so none falls back to DirectWrite's glyphs. Text clamped to
+  lines with an ellipsis (`line_clamp` with `text_ellipsis`) is shaped and
+  wrapped whole first and kept whole when it fits (`fast::truncation::fits`,
+  2026-12-11), as one-line truncation already was: `LineWrapper` sums
+  characters shaped one at a time, unkerned, so text whose kerned rows just
+  filled its lines lost its last word to an ellipsis (test:
+  `fast::tests::truncation::clamped_text_that_fits_once_kerned_is_not_truncated`).
+  Where the text does overflow, the cut still starts from that sum and is
+  only moved shorter, so it can keep about a word less than Chrome's. Still unlike a
   browser: a wrapped line counts the space after its last word
   (`LineLayout::compute_wrap_boundaries`), where CSS lets that space hang, so
   a line whose words fit only without it breaks a word earlier (the Create
@@ -3214,7 +3222,10 @@ goes beside it, as a key-down's physical key does (`bisim_keys`):
   flips. `anchored().attach(target, corner)` mirrors fully.
 - Truncation and `line_clamp` with an ellipsis were only checked by eye, in
   the example: a truncated Persian channel name and a Persian message
-  clamped to two lines put the ellipsis on the left. Not tested otherwise.
+  clamped to two lines put the ellipsis on the left. Since 2026-12-11 a
+  Persian paragraph clamped to two lines is checked to end in an ellipsis
+  within its rows (`fast::tests::truncation`, on the test text system, not
+  DirectWrite).
 - Isolates go to the platform as embeddings: the glyph a neutral character
   right next to an isolate gets (a bracket's mirroring) follows the
   embedding, while where it goes follows the isolate. An embedding left open
