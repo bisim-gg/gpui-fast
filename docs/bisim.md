@@ -343,7 +343,10 @@ prints Persian test strings, which the console's code page cannot.
   it on with `.font_family(..)`; the sentence, a stretch of one family now,
   is still placed by HarfBuzz as one run.
 - **An underline 1 px under the baseline** (`underline_y_offset`,
-  2026-12-10; checked by `gpui_windows::bisim::underline`): Chrome draws
+  2026-12-10; pinned by `gpui_windows::bisim::underline`, which asserts the
+  1 px against the baseline worked out from a shaped line's ascent and
+  descent, so upstream's share of the descent cannot return, not against
+  where `paint_line` puts the glyphs or Chrome's pixels): Chrome draws
   `text-underline-position: auto` the baseline and half the stroke under,
   at least 1 px (measured in Chrome 158: 1 px for Inter and Vazirmatn at
   14 px, 2 px at 24 and 32 px, under a stroke of a tenth of the size), not
@@ -3066,8 +3069,9 @@ goes beside it, as a key-down's physical key does (`bisim_keys`):
   narrower), and plain Inter shaped after it keeping Inter's spaces.
 - Underlines: `cargo test -p gpui_windows --lib bisim::underline`: a
   Persian and an English line of Inter (Persian from the app's Vazirmatn)
-  at 14 px on a 20 px line underlined 1 px under the baseline, the Persian
-  line's descent over 5 px.
+  at 14 px on a 20 px line underlined 1 px under the baseline worked out
+  from their ascent and descent (the formula's own, not the painted
+  glyphs' or Chrome's), the Persian line's descent over 5 px.
 - Kerning: `cargo test -p gpui_windows --lib bisim::kerning`: Inter's "Te"
   (Bold and Regular), "Yo" and "rv" at 24 px kerned by what Chrome 158 gives
   each pair, to 0.02 px, Create Server's English title as wide as Chrome's

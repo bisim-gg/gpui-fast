@@ -1,11 +1,19 @@
-//! Where an underline runs (`gpui::underline_y_offset`), checked against the
-//! line DirectWrite lays out: 1 px under the baseline, where Chrome draws
-//! `text-underline-position: auto` for an underline up to 2 px thick (the
-//! baseline and half the stroke, at least 1 px; measured in Chrome 158 for
-//! Inter and Vazirmatn at 14, 24 and 32 px). Upstream put it 0.618 of the
-//! line's descent under the baseline, and Vazirmatn's descent is deep (1100 of
-//! 2048 units): a Persian link's underline ran about 4 px under the baseline,
-//! below its descenders, where the web's runs through them. Tests only.
+//! Where an underline runs (`gpui::underline_y_offset`): 1 px under the
+//! baseline, where Chrome draws `text-underline-position: auto` for an
+//! underline up to 2 px thick (the baseline and half the stroke, at least
+//! 1 px; measured in Chrome 158 for Inter and Vazirmatn at 14, 24 and 32 px,
+//! the source of the constant, not compared here). Upstream put it 0.618 of
+//! the line's descent under the baseline, and Vazirmatn's descent is deep
+//! (1100 of 2048 units): a Persian link's underline ran about 4 px under the
+//! baseline, below its descenders, where the web's runs through them.
+//!
+//! What the test asserts: on lines DirectWrite shapes in the app's fonts, the
+//! offset is 1 px more than the baseline worked out from the line's ascent
+//! and descent as `underline_y_offset` and `paint_line` work it out, so
+//! upstream's share of the descent cannot come back with a merge; and the
+//! Persian line's descent is over 5 px, the depth that made upstream's wrong.
+//! It reads neither where `paint_line` puts the glyphs nor Chrome's pixels.
+//! Tests only.
 
 #[cfg(test)]
 mod tests {
@@ -42,8 +50,10 @@ mod tests {
     }
 
     /// The sign-in page's "Forgot your password?" in Persian and in English,
-    /// 14 px text on a 20 px line: the underline 1 px under the baseline, so
-    /// a Persian line's runs through its descenders as the web's does.
+    /// 14 px text on a 20 px line: the underline 1 px under the baseline
+    /// worked out from the line's ascent and descent (not one of upstream's
+    /// shares of the descent), and the Persian line's descent deep enough
+    /// that such a share would have put it under its descenders.
     #[test]
     fn an_underline_runs_one_pixel_under_the_baseline() -> Result<()> {
         let Some(text_system) = app_text_system()? else {
