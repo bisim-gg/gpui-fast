@@ -29,6 +29,8 @@ pub(crate) mod pointer;
 pub(crate) mod run_size;
 pub(crate) mod shape;
 pub(crate) mod toast;
+#[cfg(test)]
+mod underline;
 pub(crate) mod wheel_settings;
 
 #[cfg(test)]

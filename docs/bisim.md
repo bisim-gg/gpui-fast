@@ -302,6 +302,16 @@ prints Persian test strings, which the console's code page cannot.
   again and notifies its view. One correction a frame, and none in the frame
   right after one, so a hover style that moves its element off the pointer
   settles as it painted instead of drawing at the display's rate.
+- **An underline 1 px under the baseline** (`underline_y_offset`,
+  2026-12-10; checked by `gpui_windows::bisim::underline`): Chrome draws
+  `text-underline-position: auto` the baseline and half the stroke under,
+  at least 1 px (measured in Chrome 158: 1 px for Inter and Vazirmatn at
+  14 px, 2 px at 24 and 32 px, under a stroke of a tenth of the size), not
+  where the font's metrics say. Upstream drew it 0.618 of the line's descent
+  under the baseline, which with Vazirmatn's deep descent put a Persian
+  link's underline about 4 px under the baseline, below the descenders the
+  web's runs through. The function keeps its arguments, so its gap is the
+  one for a stroke up to 2 px, the only ones Bisim draws.
 - **Kerning on, as in Chrome** (`gpui_windows::bisim::kerning`, tests only;
   2026-12-10): upstream hands DirectWrite the line's features as a list
   (`liga`, `clig` and `calt` on, and a font's own), and a list without
@@ -499,6 +509,7 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/gpui.rs`, run sizes | `#[doc(hidden)] pub use` of `bisim::run_size::sized_face` as `bisim_sized_face` | for platform crates |
 | `crates/gpui_windows/src/direct_write.rs`, run sizes | `layout_line_without_separators` takes each run's face from `bisim::run_size::face`, its size from `bisim::run_size::size`, sizes the first run once the line's metrics are read (`size_first_run`) and raises them for a larger run (`grown_metrics`); `bisim_sizes_runs` is `true` | DirectWrite lays a run out in its own size |
 | `crates/gpui/Cargo.toml` | `unicode-bidi` dependency (already a workspace dependency of `gpui_wgpu`) | UAX #9 |
+| `crates/gpui/src/text_system.rs`, underlines | `underline_y_offset` is the baseline and 1 px, in place of 0.618 of the descent (one line, and its comment); `UNDERLINE_DESCENT_OFFSET_FACTOR` goes | an underline where Chrome draws it |
 | `crates/gpui/src/fast/pointer.rs` | `note_painted_hover` keeps the state layout read and, when the hover it paints differs, calls `settle` (new, with its per-window record of the frame that last asked) | an element laid out with the hover it is painted with, one frame after a view changes under a still pointer |
 | `crates/gpui/src/fast/tests/pointer.rs` | the gpui-kit#4072 test takes the frame asked for in place of its own `window.refresh()`; `hover_after_a_view_change` | the same |
 | `crates/gpui_windows/src/direct_write.rs`, kerning | `apply_font_features` adds `kern` 1 beside `liga`, `clig` and `calt`, and takes a font's `kern` 0 as theirs (five lines) | Latin pairs kerned as Chrome kerns them ([What it does](#what-it-does)) |
@@ -553,7 +564,7 @@ New files: `crates/gpui/src/bisim/` (`mod.rs`, `bidi.rs`, `chips.rs`, `decoratio
 `crates/gpui_windows/src/bisim/` (`mod.rs`, `app_fonts.rs`, `chips.rs` (tests only), `glass/mod.rs`,
 `glass/glass.hlsl`, `glass/tests.rs`, `kerning.rs` (tests only), `keys.rs`, `letter_spacing.rs` (tests only),
 `monitor.rs`, `monitor/tests.rs`, `pointer.rs`, `run_size.rs`, `shape.rs`,
-`toast.rs`, `wheel_settings.rs`),
+`toast.rs`, `underline.rs` (tests only), `wheel_settings.rs`),
 `crates/gpui/examples/bisim_rtl.rs`, `crates/gpui/examples/bisim_glass.rs`,
 `crates/gpui/examples/bisim_run_size.rs` and this page. No crate was added
 for glass, run sizes or letter spacing, nor for the frame clock: gpui's `windows`
@@ -2975,6 +2986,10 @@ goes beside it, as a key-down's physical key does (`bisim_keys`):
   muted in the frame asked for once it is not; a hover style that moves its
   element off the pointer corrected once, then at rest; the gpui-kit#4072
   overlay's row hovered in the frame asked for, without a refresh.
+- Underlines: `cargo test -p gpui_windows --lib bisim::underline`: a
+  Persian and an English line of Inter (Persian from the app's Vazirmatn)
+  at 14 px on a 20 px line underlined 1 px under the baseline, the Persian
+  line's descent over 5 px.
 - Kerning: `cargo test -p gpui_windows --lib bisim::kerning`: Inter's "Te"
   (Bold and Regular), "Yo" and "rv" at 24 px kerned by what Chrome 158 gives
   each pair, to 0.02 px, Create Server's English title as wide as Chrome's
