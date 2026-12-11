@@ -2219,7 +2219,7 @@ Shift and 8). So `KeystrokeEvent` gains:
   `WM_KEYDOWN` for an arrow without bit 24) reads as the number pad's.
   `intlbackslash` names the ISO key between Shift and Z (`VK_OEM_102`),
   which the keystroke names by the layout's character there (`\` on US,
-  `<` on German), a browser's `IntlBackslash` (since 2026-12-11).
+  `<` on German), a browser's `IntlBackslash` (since 2026-12-10).
   `capslock`, `printscreen`, `pause`, `scrolllock`, `numlock`,
   `mediaplaypause`, `mediastop`, `mediatracknext`, `mediatrackprevious`,
   `audiovolumemute`, `audiovolumedown` and `audiovolumeup` name those keys
@@ -2245,7 +2245,7 @@ handler took the change (`caps_lock_down`). A handler that takes one
 keeps Windows' default from running, as for any key: a media or volume
 key the app takes does not play, pause or change the volume, and one no
 handler takes goes on to `DefWindowProc`, which acts on it as before
-(2026-12-11). Off, nothing reaches a
+(2026-12-10). Off, nothing reaches a
 handler that did not before: such a key-down ends a pending multi-key
 binding and reaches every key handler, which an app written for upstream
 does not expect. Whether Windows sends a window Print Screen's key-down at
