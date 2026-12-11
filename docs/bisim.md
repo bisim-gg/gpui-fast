@@ -286,6 +286,22 @@ prints Persian test strings, which the console's code page cannot.
   address names it alone. Test: `a_kerned_persian_word_is_placed_as_harfbuzz_places_it`
   and `marks_are_placed_as_harfbuzz_places_them`, which read Vazirmatn from
   Bisim's app beside this repository (or `BISIM_FONTS_DIR`) and skip without it.
+- **The hover a frame lays out is the hover it paints** (`fast::pointer`,
+  2026-12-10): an element's hover style reaches its layout (a text colour,
+  which its text is shaped with, a size) through the state saved before the
+  frame, and its paint (a fill) through this frame's hit test. A view that
+  changed under a still pointer was painted hovered and laid out not, or the
+  other way round, until the pointer moved: a menu row that came back under
+  the pointer took its brand fill and kept its light text; a tab left after
+  it was the chosen one (no hover style while chosen, so its state was not
+  kept) kept its hover text with no fill; a row after a scroll, and a title
+  right after a view opened, lit only at the next move. `note_painted_hover`
+  now compares what it paints with what layout read, and when they differ
+  asks for one more frame through `Window::on_next_frame` (`window.refresh()`
+  is ignored while drawing), which builds the element's retained subtree
+  again and notifies its view. One correction a frame, and none in the frame
+  right after one, so a hover style that moves its element off the pointer
+  settles as it painted instead of drawing at the display's rate.
 - **Kerning on, as in Chrome** (`gpui_windows::bisim::kerning`, tests only;
   2026-12-10): upstream hands DirectWrite the line's features as a list
   (`liga`, `clig` and `calt` on, and a font's own), and a list without
@@ -483,6 +499,8 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/gpui.rs`, run sizes | `#[doc(hidden)] pub use` of `bisim::run_size::sized_face` as `bisim_sized_face` | for platform crates |
 | `crates/gpui_windows/src/direct_write.rs`, run sizes | `layout_line_without_separators` takes each run's face from `bisim::run_size::face`, its size from `bisim::run_size::size`, sizes the first run once the line's metrics are read (`size_first_run`) and raises them for a larger run (`grown_metrics`); `bisim_sizes_runs` is `true` | DirectWrite lays a run out in its own size |
 | `crates/gpui/Cargo.toml` | `unicode-bidi` dependency (already a workspace dependency of `gpui_wgpu`) | UAX #9 |
+| `crates/gpui/src/fast/pointer.rs` | `note_painted_hover` keeps the state layout read and, when the hover it paints differs, calls `settle` (new, with its per-window record of the frame that last asked) | an element laid out with the hover it is painted with, one frame after a view changes under a still pointer |
+| `crates/gpui/src/fast/tests/pointer.rs` | the gpui-kit#4072 test takes the frame asked for in place of its own `window.refresh()`; `hover_after_a_view_change` | the same |
 | `crates/gpui_windows/src/direct_write.rs`, kerning | `apply_font_features` adds `kern` 1 beside `liga`, `clig` and `calt`, and takes a font's `kern` 0 as theirs (five lines) | Latin pairs kerned as Chrome kerns them ([What it does](#what-it-does)) |
 | `crates/gpui_windows/src/direct_write.rs`, `select_and_cache_font` | one line after the font is found: `bisim::app_fonts::with_app_fallbacks` | the app's fonts as fallbacks |
 | `crates/gpui_windows/src/direct_write.rs`, `RendererContext`, `DrawGlyphRun`, `layout_line_without_separators` | a field `rtl: bisim::shape::NotedRuns`; one line after a run's glyphs are pushed: `bisim::shape::note`; one line after `Draw`: `bisim::shape::reshape` | right-to-left runs placed by HarfBuzz |
@@ -2950,6 +2968,13 @@ goes beside it, as a key-down's physical key does (`bisim_keys`):
   not named; the three lock keys named, and only they made key-downs of.
   The key-downs themselves need a real window and a real key press: not
   run.
+- The hover after a view change: `cargo test -p gpui --features test-support
+  --lib fast::tests::pointer`: a row shown under a still pointer laid out
+  with its rest text colour, then with its hover one in the frame asked for,
+  and nothing asked after; a tab that dropped its hover style while chosen
+  muted in the frame asked for once it is not; a hover style that moves its
+  element off the pointer corrected once, then at rest; the gpui-kit#4072
+  overlay's row hovered in the frame asked for, without a refresh.
 - Kerning: `cargo test -p gpui_windows --lib bisim::kerning`: Inter's "Te"
   (Bold and Regular), "Yo" and "rv" at 24 px kerned by what Chrome 158 gives
   each pair, to 0.02 px, Create Server's English title as wide as Chrome's

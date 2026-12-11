@@ -34,6 +34,12 @@ pub(crate) fn hit_test(window: &Window, frame: &Frame) -> HitTest {
 /// closes under a still pointer); if the move that leaves it compared against a stale `false`,
 /// nothing would be redrawn and the hover style would stay (gpui-kit#4072).
 ///
+/// Layout read the state saved before this frame, and paint hit tests this frame's hitboxes, so
+/// after a view changes under a still pointer the two can disagree: a row lit with its hover
+/// fill (painted) kept the text colour of its rest look (laid out), or a tab left with its hover
+/// text colour and no fill, until the pointer moved. When they disagree, one more frame is asked
+/// for ([`settle`]), which lays the element out with the state it was painted with.
+///
 /// The pointer can also leave the window straight from a hovered element, with no mouse move
 /// outside it first (macOS only sends `MouseExited`). Upstream only updates hover styles on
 /// mouse moves, so `hover` and `group_hover` stayed on; clear them on the exit too
@@ -48,18 +54,22 @@ pub(crate) fn note_painted_hover(
         return;
     };
     let hovered = !window.last_input_was_touch() && hitbox.is_hovered(window);
-    {
+    let laid_out = {
         let mut state = state.borrow_mut();
-        if group {
-            state.group = hovered;
+        let slot = if group {
+            &mut state.group
         } else {
-            state.element = hovered;
-        }
-    }
+            &mut state.element
+        };
+        std::mem::replace(slot, hovered)
+    };
 
     let state = state.clone();
     let current_view = window.current_view();
     let subtrees = crate::fast::retained::enclosing_retained_subtrees(window);
+    if laid_out != hovered {
+        settle(window, current_view, &subtrees);
+    }
     window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {
         if phase != DispatchPhase::Capture {
             return;
@@ -77,5 +87,47 @@ pub(crate) fn note_painted_hover(
             crate::fast::retained::invalidate_retained_subtrees(window, &subtrees);
             cx.notify(current_view);
         }
+    });
+}
+
+thread_local! {
+    /// The frame (`fast_layers.frame`) of each window that last asked [`settle`] for one more.
+    static SETTLED_IN: std::cell::RefCell<collections::FxHashMap<crate::WindowId, u64>> =
+        Default::default();
+}
+
+/// Asks for one more frame, in which the element painted with a hover state other than the
+/// one it was laid out with is laid out again (its retained subtree built again, its view
+/// notified). `window.refresh()` is ignored while drawing, so it goes through
+/// `Window::on_next_frame`.
+///
+/// One correction a frame, and never in the frame right after one: a hover style that moves
+/// its element off the pointer (or onto it) would otherwise flip it and draw at the display's
+/// rate for as long as the pointer rests. Such an element settles as it painted, and the next
+/// input or frame takes it on as before.
+fn settle(
+    window: &mut Window,
+    view: crate::EntityId,
+    subtrees: &[crate::GlobalElementId],
+) {
+    let id = window.handle.window_id();
+    let frame = window.fast_layers.frame;
+    let allowed = SETTLED_IN.with(|settled| {
+        let mut settled = settled.borrow_mut();
+        match settled.get(&id) {
+            Some(&last) if last + 1 == frame => false,
+            _ => {
+                settled.insert(id, frame);
+                true
+            }
+        }
+    });
+    if !allowed {
+        return;
+    }
+    let subtrees: smallvec::SmallVec<[crate::GlobalElementId; 2]> = subtrees.iter().cloned().collect();
+    window.on_next_frame(move |window, cx| {
+        crate::fast::retained::invalidate_retained_subtrees(window, &subtrees);
+        cx.notify(view);
     });
 }
