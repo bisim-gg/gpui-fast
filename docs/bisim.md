@@ -358,7 +358,12 @@ prints Persian test strings, which the console's code page cannot.
   the other three (one line in `apply_font_features`), and a font's
   `FontFeatures` with `kern` 0 turns it off. Right-to-left runs are still
   placed by HarfBuzz, which kerns by default too: the widths they are checked
-  against agree, so none falls back to DirectWrite's glyphs.
+  against agree, so none falls back to DirectWrite's glyphs. Still unlike a
+  browser: a wrapped line counts the space after its last word
+  (`LineLayout::compute_wrap_boundaries`), where CSS lets that space hang, so
+  a line whose words fit only without it breaks a word earlier (the Create
+  Server subtitle's "...or a larger", 357.85 px in a 358 px box, here and in
+  Chrome).
 - **The app's fonts as fallbacks** (`gpui_windows::bisim::app_fonts`, Windows
   only): DirectWrite draws a character the chosen font lacks in a fallback
   font, and upstream looks `Font::fallbacks` up among the system's fonts
@@ -3052,7 +3057,8 @@ goes beside it, as a key-down's physical key does (`bisim_keys`):
 - Kerning: `cargo test -p gpui_windows --lib bisim::kerning`: Inter's "Te"
   (Bold and Regular), "Yo" and "rv" at 24 px kerned by what Chrome 158 gives
   each pair, to 0.02 px, Create Server's English title as wide as Chrome's
-  to 0.5 px, and `kern` 0 keeping the plain advances; with Inter from Bisim's
+  to 0.5 px and its subtitle's first line to 0.1 px, and `kern` 0 keeping
+  the plain advances; with Inter from Bisim's
   app beside this repository (or `BISIM_FONTS_DIR`), skipped without it.
 - Toasts: `cargo test -p gpui --features test-support --lib
   bisim::tests::toast`: no look outside `with_look`, the look inside it,
