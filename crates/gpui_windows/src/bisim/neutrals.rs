@@ -39,9 +39,29 @@ use crate::direct_write::DirectWriteState;
 pub(crate) const MARK: &str = " +rtl-neutrals";
 
 /// The family a marked font's spaces and punctuation are drawn in, by the
-/// font's id.
+/// font's id, and the ascent and descent its lines stand on, that family's
+/// (`bisim::strut`).
 #[derive(Default)]
-pub(crate) struct NeutralFonts(FxHashMap<FontId, (HSTRING, IDWriteFontCollection1)>);
+pub(crate) struct NeutralFonts(
+    FxHashMap<FontId, (HSTRING, IDWriteFontCollection1)>,
+    FxHashMap<FontId, crate::bisim::strut::Ems>,
+);
+
+impl NeutralFonts {
+    /// The family a marked font's neutrals are drawn in.
+    pub(crate) fn family(&self, font_id: FontId) -> Option<(HSTRING, IDWriteFontCollection1)> {
+        self.0.get(&font_id).cloned()
+    }
+
+    /// What a marked font's lines stand on, when it is marked.
+    pub(crate) fn strut(&self, font_id: FontId) -> Option<crate::bisim::strut::Ems> {
+        self.1.get(&font_id).copied()
+    }
+
+    pub(crate) fn set_strut(&mut self, font_id: FontId, ems: crate::bisim::strut::Ems) {
+        self.1.insert(font_id, ems);
+    }
+}
 
 /// `font` without the mark, when its family carries it.
 pub(crate) fn unmarked(font: &Font) -> Option<Font> {
@@ -65,6 +85,7 @@ pub(crate) fn note(state: &mut DirectWriteState, font_id: FontId, unmarked: &Fon
     match crate::bisim::app_fonts::family_for(unmarked, state, ALEF) {
         Ok(Some(family)) => {
             state.bisim_neutrals.0.insert(font_id, family);
+            crate::bisim::strut::note(state, font_id);
         }
         Ok(None) => {}
         Err(error) => log::warn!(

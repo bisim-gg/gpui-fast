@@ -9,11 +9,14 @@
 //!
 //! What the test asserts: on lines DirectWrite shapes in the app's fonts, the
 //! offset is 1 px more than the baseline worked out from the line's ascent
-//! and descent as `underline_y_offset` and `paint_line` work it out, so
-//! upstream's share of the descent cannot come back with a merge; and the
-//! Persian line's descent is over 5 px, the depth that made upstream's wrong.
-//! It reads neither where `paint_line` puts the glyphs nor Chrome's pixels.
-//! Tests only.
+//! and descent as `underline_y_offset` works it out, so upstream's share of
+//! the descent cannot come back with a merge; and the Persian line's descent
+//! (in the Persian interface's family, which stands on Vazirmatn's metrics,
+//! `bisim::strut`) is over 5 px, the depth that made upstream's wrong.
+//! `paint_line` draws the underline 1 px under each row's baseline as
+//! `gpui::bisim::baseline` places it (2026-12-12), tested there. It reads
+//! neither where `paint_line` puts the glyphs nor Chrome's pixels. Tests
+//! only.
 
 #[cfg(test)]
 mod tests {
@@ -60,11 +63,13 @@ mod tests {
             return Ok(());
         };
         let line_height = px(20.);
-        for text in ["رمز عبور را فراموش کرده‌اید؟", "Forgot your password?"]
-        {
+        for (text, family) in [
+            ("رمز عبور را فراموش کرده‌اید؟", "Inter +rtl-neutrals"),
+            ("Forgot your password?", "Inter"),
+        ] {
             let run = TextRun {
                 len: text.len(),
-                font: font("Inter"),
+                font: font(family),
                 color: black(),
                 background_color: None,
                 underline: None,
