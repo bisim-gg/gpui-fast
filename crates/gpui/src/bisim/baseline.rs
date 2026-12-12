@@ -34,11 +34,14 @@
 //! GPUI's own default line, 1.618 of the font's size (`phi`), has no
 //! counterpart on a page: a browser's default is 1.5 and Tailwind's sizes
 //! set their own. An app's text on it sits in a box tuned round its glyphs'
-//! centre (a row's label, a tile's initials), so its baseline goes where
-//! Chrome's rule puts it on an even line box with the same centre, not
+//! centre on upstream's snapped boxes (a row's label, a tile's initials, a
+//! message's time beside its author), so its baseline goes where Chrome's
+//! rule puts it on an even line box centred where the snapped box is, not
 //! floored down inside the taller box (which put Bisim's English title bar,
-//! Friends and server initials a pixel above the web's). A line height an
-//! app sets is always taken as a page's.
+//! Friends and server initials a pixel above the web's) nor moved by the
+//! fraction its box's snap took off (which put a message's time a pixel
+//! above its author). A line height an app sets is always taken as a
+//! page's.
 //!
 //! Measured in Chrome 158 at 100, 125 and 150 % (`tests/baseline.rs`, its
 //! rows in `tests/baseline_chrome.txt`): Inter and Vazirmatn, 18 sizes from
@@ -102,12 +105,16 @@ impl LineBaseline {
         let line = layout_unit(line_height.0 * scale);
         let ascent = round(ascent.0 * scale);
         let descent = round(descent.0.abs() * scale);
-        let below_top = if is_default_line(line, font_size, scale) {
-            // An even line box centred where this one is.
-            line / 2. + ascent - ((ascent + descent) / 2.).ceil()
-        } else {
-            ((line - ascent - descent) / 2.).floor() + ascent
-        };
+        if is_default_line(line, font_size, scale) {
+            // An even line box centred where this one's snapped box is.
+            let below_top = line / 2. + ascent - ((ascent + descent) / 2.).ceil();
+            let residual = px(0.);
+            return Self {
+                below_top,
+                grid: RowGrid { residual, ..grid },
+            };
+        }
+        let below_top = ((line - ascent - descent) / 2.).floor() + ascent;
         Self { below_top, grid }
     }
 
@@ -329,6 +336,15 @@ mod tests {
         // A line height an app set, even one close to it, is a page's.
         let line = LineBaseline::new(px(25.), px(16.), px(15.5), px(3.859), RowGrid::PLAIN);
         assert_eq!(line.at(px(97.)), px(115.));
+        // A message's time, 10.95 px on its default 17.72 px line, centred
+        // beside its author in a box layout put at 296.61 and snapped to 297:
+        // on 310 from the snapped box, as its author's, not 309.
+        let grid = RowGrid {
+            scale: 1.,
+            residual: px(-0.390625),
+        };
+        let line = LineBaseline::new(px(17.71875), px(10.95), px(10.6078), px(2.6413), grid);
+        assert_eq!(line.at(px(297.)), px(310.));
     }
 
     #[test]
