@@ -414,7 +414,14 @@ prints Persian test strings, which the console's code page cannot.
   box's snap took off, it would land, but a message's time would stand a
   pixel above its author). Not seen running at 125 or 150 % (every display
   of the machine it was built on is at 100 %); those scales rest on the
-  measured rows and the window test.
+  measured rows and the window test. GPUI Kit's inputs paint their rows on
+  Kit's 1.25 rem line, 19 px in an app whose rem is 15 px, where the web's
+  fields have 20 (`text-sm`) or 24 (`text-base`): on 19 px Vazirmatn's 14 px
+  text has a leading of -3, floored to -2 above, so a Persian placeholder
+  stands a pixel above where upstream's centring put it, on the web's row
+  by chance (seen at the review: Bisim's header search field and the emoji
+  picker's search). An app gives such an input the web's line; Bisim's
+  search field does since (app `n11/fbase`).
 - **Kerning on, as in Chrome** (`gpui_windows::bisim::kerning`, tests only;
   2026-12-10): upstream hands DirectWrite the line's features as a list
   (`liga`, `clig` and `calt` on, and a font's own), and a list without
