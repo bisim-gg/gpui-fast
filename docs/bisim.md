@@ -406,8 +406,10 @@ prints Persian test strings, which the console's code page cannot.
   conversation's initials, which Bisim draws at 15.2 and 12.16 px where the
   web draws 15 and 12 (Vazirmatn's ascent or descent then rounds a pixel
   deeper), my panel's status line, whose box stands half a pixel under the
-  web's, and Friends' heading, whose default line's box is centred 0.17 px
-  above the web's. Not seen running at 125 or 150 % (every display of the
+  web's, and Friends' heading in Persian, 1 px above the web's, which Bisim
+  draws on GPUI's default line where the web has 20 px (kept from the
+  fraction its box's snap took off, it would land, but a message's time
+  would stand a pixel above its author). Not seen running at 125 or 150 % (every display of the
   machine it was built on is at 100 %); those scales rest on the measured
   rows and the window test.
 - **Kerning on, as in Chrome** (`gpui_windows::bisim::kerning`, tests only;
