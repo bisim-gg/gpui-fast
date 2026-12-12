@@ -421,7 +421,9 @@ prints Persian test strings, which the console's code page cannot.
   stands a pixel above where upstream's centring put it, on the web's row
   by chance (seen at the review: Bisim's header search field and the emoji
   picker's search). An app gives such an input the web's line; Bisim's
-  search field does since (app `n11/fbase`).
+  search field and its emoji picker's search do since (app `n11/fbase`),
+  both on the web's rows again; its other 14 px Kit inputs were not
+  looked at.
 - **Kerning on, as in Chrome** (`gpui_windows::bisim::kerning`, tests only;
   2026-12-10): upstream hands DirectWrite the line's features as a list
   (`liga`, `clig` and `calt` on, and a font's own), and a list without
