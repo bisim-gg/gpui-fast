@@ -15,10 +15,11 @@
 //! an app gave it (`toast`, for `gpui::bisim_toast`). A family marked
 //! ` +rtl-neutrals` draws the spaces and punctuation of its right-to-left
 //! text in that text's font (`neutrals`). A picture's tile in the atlas has
-//! a gutter repeating its edge (`atlas_gutter`). A line stands on its first
-//! font's ascent and descent, a marked family's on its Persian fallback's,
-//! as Chrome's on a page's first font (`strut`). Kerning (`kerning`) and the
-//! underline's place (`underline`) are checked against Chrome's (tests only).
+//! a gutter repeating its edge (`atlas_gutter`). A line stands on its runs'
+//! own fonts' ascent and descent, never a fallback's, a marked family's on
+//! its Persian fallback's, as Chrome's on its inline boxes' (`strut`).
+//! Kerning (`kerning`) and the underline's place (`underline`) are checked
+//! against Chrome's (tests only).
 //! Everything Bisim changes in gpui-fast is listed in `docs/bisim.md`.
 
 pub(crate) mod app_fonts;

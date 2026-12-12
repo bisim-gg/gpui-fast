@@ -343,10 +343,12 @@ prints Persian test strings, which the console's code page cannot.
   it on with `.font_family(..)`; the sentence, a stretch of one family now,
   is still placed by HarfBuzz as one run.
 - **An underline 1 px under the baseline** (`underline_y_offset`,
-  2026-12-10; pinned by `gpui_windows::bisim::underline`, which asserts the
-  1 px against the baseline worked out from a shaped line's ascent and
-  descent, so upstream's share of the descent cannot return, not against
-  where `paint_line` puts the glyphs or Chrome's pixels): Chrome draws
+  2026-12-10; `paint_line` draws it 1 px under each row's baseline as
+  `bisim::baseline` places it since 2026-12-12, which upstream's underline
+  tests in `line.rs` read through `bisim::baseline::underline_y`;
+  `gpui_windows::bisim::underline` still asserts the function's 1 px against
+  the baseline worked out from a shaped line's ascent and descent, so
+  upstream's share of the descent cannot return): Chrome draws
   `text-underline-position: auto` the baseline and half the stroke under,
   at least 1 px (measured in Chrome 158: 1 px for Inter and Vazirmatn at
   14 px, 2 px at 24 and 32 px, under a stroke of a tenth of the size), not
@@ -355,6 +357,59 @@ prints Persian test strings, which the console's code page cannot.
   link's underline about 4 px under the baseline, below the descenders the
   web's runs through. The function keeps its arguments, so its gap is the
   one for a stroke up to 2 px, the only ones Bisim draws.
+- **A line's baseline where Chrome puts it** (`bisim::baseline`,
+  2026-12-12): upstream centred a line's glyphs on the exact ascent and
+  descent and rounded the row half down; Chrome rounds the ascent and the
+  descent to whole pixels first, floors the leading above the text and puts
+  the baseline on the whole device pixel nearest the line's top plus those,
+  half up, the top keeping the fraction layout gave it. They disagree by a
+  pixel on many sizes, the app's text always lower: Vazirmatn at 16 px on a
+  24 px line, Inter at 18 on 28, most sizes at 125 and 150 %. Measured in
+  Chrome 158 at 100, 125 and 150 % on the web's own Inter and Vazirmatn
+  files, 18 sizes from 10 px on 15 to 24 on 32, each at four fractions of a
+  pixel, three rows a line (`bisim::tests::baseline`, its rows in
+  `baseline_chrome.txt`): the rule lands all 1296 rows, upstream's misses
+  433, and a window paints every one of them on Chrome's row at each scale.
+  `paint_line` puts each row's glyphs, underline (1 px under the baseline)
+  and strikethrough on it, and the chips their boxes round it. A text's rows
+  start from the top layout kept, not its snapped box's: `Window::layout_bounds`
+  notes what the snap took off an element's top (`note_laid_out`), the text
+  keeps it at prepaint (`TextLayoutInner::bisim_row_residual`) and hands it
+  to its rows as they are painted (`TextRows`), so a wrapped text's second
+  row under a first one at 12.5 px stands on Chrome's 41, not 42. GPUI's own
+  default line, 1.618 of the size, has no counterpart on a page (a browser's
+  default is 1.5 and Tailwind's sizes set theirs): an app's text on it sits
+  in a box tuned round its glyphs' centre on upstream's snapped boxes, so its
+  baseline goes where Chrome puts it on an even line box centred where the
+  snapped box is (`LineBaseline::new`), rather than floored inside the taller
+  box, which put Bisim's English title bar, Friends and its server initials a
+  pixel above the web's, or moved by what the snap took off, which put a
+  message's time a pixel above its author. Which
+  font's ascent and descent a line stands on is the platform's: on Windows
+  each run's own font, never a fallback, the deepest text run setting it as
+  Chrome's inline boxes do, and a family marked ` +rtl-neutrals` stands on
+  the family its Arabic letters fall back to (`gpui_windows::bisim::strut`).
+  Upstream took DirectWrite's line metrics, which follow the fallback fonts
+  too, so a Persian label in Inter stood on Vazirmatn's deep descent about
+  2 px higher than a Latin one beside it, and Latin in the Persian
+  interface stood 2 to 3 px under the web's, whose Persian page names
+  Vazirmatn first. Seen in Bisim's app at 100 % beside the web, dark, at
+  1264 by 792 (each text line's rows lined up with the web's): in Persian a
+  DM page went from 34 of 96 lines on the web's row to 70 and Friends from
+  31 of 69 to 55, the title bar, the sidebar's rows and headings, server
+  initials, a DM's heading, my panel's name and Latin names in Persian rows
+  among them; in English a DM page from 50 of 83 to 73 and Friends from 49
+  of 62 to 57 (Persian names in English rows, server tiles, my panel's
+  status line), the title bar kept. Still off, outside the fork:
+  rows near the top of a long chat (the list's whole-pixel stacking,
+  [Pixel snapping](#pixel-snapping)), in Persian the server tiles' "X" and a
+  conversation's initials, which Bisim draws at 15.2 and 12.16 px where the
+  web draws 15 and 12 (Vazirmatn's ascent or descent then rounds a pixel
+  deeper), my panel's status line, whose box stands half a pixel under the
+  web's, and Friends' heading, whose default line's box is centred 0.17 px
+  above the web's. Not seen running at 125 or 150 % (every display of the
+  machine it was built on is at 100 %); those scales rest on the measured
+  rows and the window test.
 - **Kerning on, as in Chrome** (`gpui_windows::bisim::kerning`, tests only;
   2026-12-10): upstream hands DirectWrite the line's features as a list
   (`liga`, `clig` and `calt` on, and a font's own), and a list without
@@ -387,12 +442,14 @@ prints Persian test strings, which the console's code page cannot.
   the system's), then every other family the app loaded, in the order it
   loaded them, then the system's. Bisim asks for Inter and gets Persian from
   its embedded Vazirmatn instead of Segoe UI. It matters for more than the
-  letters' shapes: GPUI centres a line's glyphs on its ascent and descent,
-  which DirectWrite takes from the fonts the line's glyphs come from.
+  letters' shapes: GPUI centred a line's glyphs on its ascent and descent,
+  which DirectWrite took from the fonts the line's glyphs come from.
   Vazirmatn's descent is deep (1100 of 2048 units, for Persian letters), so
   Latin text drawn in Vazirmatn sat about 0.15 em above the middle of its
   line; Inter's ascent less its descent is its capital height, so a
-  capital-letter label is centred exactly. While the app has loaded no
+  capital-letter label is centred exactly. Since 2026-12-12 a line stands on
+  its runs' own fonts, never a fallback (`gpui_windows::bisim::strut`, "A
+  line's baseline where Chrome puts it" above). While the app has loaded no
   font, upstream's fallback stays.
 - **Where a tooltip stands** (`bisim::tooltip`, ours, opt-in): upstream's
   placement unless an app sets the `TooltipPlacement` global to
@@ -574,7 +631,7 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui/src/text_system.rs`, underlines | `underline_y_offset` is the baseline and 1 px, in place of 0.618 of the descent (one line, and its comment); `UNDERLINE_DESCENT_OFFSET_FACTOR` goes | an underline where Chrome draws it |
 | `crates/gpui/src/fast/pointer.rs` | `note_painted_hover` keeps the state layout read and, when the hover it paints differs, calls `settle` (new, with its per-window record of the frame that last asked) | an element laid out with the hover it is painted with, one frame after a view changes under a still pointer |
 | `crates/gpui/src/fast/tests/pointer.rs` | the gpui-kit#4072 test takes the frame asked for in place of its own `window.refresh()`; `hover_after_a_view_change` | the same |
-| `crates/gpui_windows/src/direct_write.rs`, spaces in Persian text | `DirectWriteState::bisim_neutrals` (`bisim::neutrals::NeutralFonts`) and its initial value; `select_and_cache_font` selects a family marked ` +rtl-neutrals` as the family without the mark (`bisim::neutrals::unmarked`), notes it (`bisim::neutrals::note`) and keeps the id under the marked font; `layout_line_without_separators` calls `bisim::neutrals::apply` once the runs are set (one line); `glyph_for_char` is `pub(crate)` | a right-to-left sentence's spaces and punctuation in its letters' font, for a family that asks |
+| `crates/gpui_windows/src/direct_write.rs`, spaces in Persian text | `DirectWriteState::bisim_neutrals` (`bisim::neutrals::NeutralFonts`) and its initial value; `select_and_cache_font` selects a family marked ` +rtl-neutrals` as the family without the mark (`bisim::neutrals::unmarked`), notes it (`bisim::neutrals::note`, which notes the family's ascent and descent for `bisim::strut` too) and keeps the id under the marked font; `layout_line_without_separators` calls `bisim::neutrals::apply` once the runs are set (one line); `glyph_for_char` is `pub(crate)` | a right-to-left sentence's spaces and punctuation in its letters' font, for a family that asks |
 | `crates/gpui_windows/src/direct_write.rs`, kerning | `apply_font_features` adds `kern` 1 beside `liga`, `clig` and `calt`, and takes a font's `kern` 0 as theirs (five lines) | Latin pairs kerned as Chrome kerns them ([What it does](#what-it-does)) |
 | `crates/gpui_windows/src/direct_write.rs`, `select_and_cache_font` | one line after the font is found: `bisim::app_fonts::with_app_fallbacks` | the app's fonts as fallbacks |
 | `crates/gpui_windows/src/direct_write.rs`, `RendererContext`, `DrawGlyphRun`, `layout_line_without_separators` | a field `rtl: bisim::shape::NotedRuns`; one line after a run's glyphs are pushed: `bisim::shape::note`; one line after `Draw`: `bisim::shape::reshape` | right-to-left runs placed by HarfBuzz |
@@ -613,6 +670,9 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui_windows/src/events.rs`, the pointer leaving | `WM_MOUSELEAVE` and `WM_NCMOUSELEAVE` hand the message and upstream's answer to `bisim::pointer::leave`; `start_tracking_mouse` asks `bisim::pointer::tracking` for its flags, and is `pub(crate)` so `leave` can arm the tracking again | `MouseExited` when the real cursor is off the window; the tracking armed again at once when it is still on it; no tracking of the real cursor while the pointer is posted |
 | `crates/gpui/src/taffy.rs`, pixel snapping | `layout_bounds` snaps the absolute edges through `bisim::snap::round`; `AbsoluteLength::to_taffy` hands layout `bisim::snap::length`; `snap_measured_size_to_device_pixels` is `bisim::snap::measured` (three one-line hooks; three `util` imports dropped) | fractions kept through layout, edges snapped half up, as Chrome ([Pixel snapping](#pixel-snapping)) |
 | `crates/gpui/src/window.rs`, pixel snapping | `pixel_snap` and `snap_bounds` round through `bisim::snap::device` (one-line hooks) | the same |
+| `crates/gpui/src/text_system/line.rs`, the baseline | `paint_line` takes the first row's baseline and underline from `bisim::baseline::first_row` (two lines in place of three) and each wrapped row's from `LineBaseline::row` (one line); `paint_line_background` hands the chips' cuts the text's `bisim::baseline::RowGrid` (one line); upstream's three underline tests read the underline's place through `bisim::baseline::underline_y` (and the wrapped one its second row's) | a line's baseline where Chrome puts it ([What it does](#what-it-does)) |
+| `crates/gpui/src/elements/text.rs`, `fast/text.rs`, `window.rs`, the baseline | `TextLayoutInner::bisim_row_residual` (one field, zero where a measurement is made, set at prepaint from `bisim::baseline::laid_out_residual`); `paint_lines` holds `bisim::baseline::TextRows` while it paints (one line); `Window::layout_bounds` calls `bisim::baseline::note_laid_out` (one line) | a text's rows from the top layout kept, not its snapped box's |
+| `crates/gpui_windows/src/direct_write.rs`, the line's metrics | `layout_line_without_separators` takes the line's ascent and descent from `bisim::strut::metrics` (one line in place of nine reading DirectWrite's line metrics); `DirectWriteState::fonts` is `pub(crate)` | a line stands on its runs' own fonts, never a fallback's |
 | `crates/gpui/src/elements/div.rs`, `fast/layers/wheel.rs`, pixel snapping | a scroll container's padding, where its scroll range is worked out, is `bisim::snap::scroll_padding` (one line each); a test's box is 50.5 px (`bisim` note) | a box its content fits in layout does not scroll, wherever it stands |
 | `crates/gpui/src/fast/layout.rs`, `fast/text.rs`, `fast/layers/paint.rs`, pixel snapping | the root's stretched size is `bisim::snap::length`; a text's line height is `bisim::snap::unsnapped`; `snap_offset` rounds through `bisim::snap::device` | the same, and scroll layers snap a scroll offset as `pixel_snap` does |
 | `crates/gpui/src/text_system/line.rs`, a selection over a chip | `paint_line_background` takes the line's `bisim::chips::cuts` and paints each band through `bisim::chips::paint_band` (one line, and three in place of `window.paint_quad`) | a selection leaves a chip's padding out ([Chips](#chips)) |
@@ -2496,8 +2556,8 @@ low; keeping the fractions is what lands it.
 - **Left as upstream has it**: border and stroke widths (snapped before
   layout, never under one device pixel; Chrome snaps border widths before
   layout too), content masks (floor and ceiling), glyphs' subpixel variants
-  and a glyph's baseline, with an underline's and a strikethrough's origin
-  that follow it, an SVG's origin inside its box, `Window::pixel_snap_f64`
+  (a glyph's baseline is Chrome's since 2026-12-12, from the top layout
+  kept: `bisim::baseline`), an SVG's origin inside its box, `Window::pixel_snap_f64`
   (nothing calls it), and `TextStyle::line_height_in_pixels`
   (`Window::line_height`), which rounds half away from zero and which GPUI
   Kit's inputs read.
