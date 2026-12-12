@@ -401,7 +401,7 @@ prints Persian test strings, which the console's code page cannot.
   among them, and Privacy's 16.5 px captions and 19.5 px lines (11 lines a
   pixel low, none left); in English a DM page from 50 of 83 to 71 and
   Friends from 49 of 62 to 57 (Persian names in English rows, server tiles,
-  a DM's heading and its first line, message lines), Privacy's title, the
+  a DM's heading and its first line, message lines, Privacy's title), the
   title bar and Privacy's captions kept. Still off, outside the fork:
   rows near the top of a long chat (the list's whole-pixel stacking,
   [Pixel snapping](#pixel-snapping)), in Persian the server tiles' "X" and a
@@ -409,12 +409,12 @@ prints Persian test strings, which the console's code page cannot.
   web draws 15 and 12 (Vazirmatn's ascent or descent then rounds a pixel
   deeper), my panel's status line in both languages, 1 px low in both
   builds, whose box is laid out at 757.5 where the web's stands at 757, and
-  Friends' heading in Persian, 1 px above the web's, which Bisim
-  draws on GPUI's default line where the web has 20 px (kept from the
-  fraction its box's snap took off, it would land, but a message's time
-  would stand a pixel above its author). Not seen running at 125 or 150 % (every display of the
-  machine it was built on is at 100 %); those scales rest on the measured
-  rows and the window test.
+  Friends' heading in Persian, 1 px above the web's, which Bisim draws on
+  GPUI's default line where the web has 20 px (kept from the fraction its
+  box's snap took off, it would land, but a message's time would stand a
+  pixel above its author). Not seen running at 125 or 150 % (every display
+  of the machine it was built on is at 100 %); those scales rest on the
+  measured rows and the window test.
 - **Kerning on, as in Chrome** (`gpui_windows::bisim::kerning`, tests only;
   2026-12-10): upstream hands DirectWrite the line's features as a list
   (`liga`, `clig` and `calt` on, and a font's own), and a list without
