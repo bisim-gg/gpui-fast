@@ -19,7 +19,8 @@
 //! puts each row's glyphs, underline and strikethrough on it, and the chips
 //! (`bisim::chips`) put their boxes round it. Which font's ascent and
 //! descent a line stands on is the platform's to say (`LineLayout::ascent`):
-//! on Windows the line's first font, as Chrome takes the page's first font
+//! on Windows its runs' own fonts, never a fallback's, the run whose
+//! baseline goes lowest setting it, as Chrome's inline boxes do
 //! (`gpui_windows::bisim::strut`).
 //!
 //! A text's rows start where layout put its box, fraction and all: layout
