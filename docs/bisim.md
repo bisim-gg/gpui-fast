@@ -398,15 +398,18 @@ prints Persian test strings, which the console's code page cannot.
   DM page went from 34 of 96 lines on the web's row to 70 and Friends from
   31 of 69 to 55, the title bar, the sidebar's rows and headings, server
   initials, a DM's heading, my panel's name and Latin names in Persian rows
-  among them; in English a DM page from 50 of 83 to 73 and Friends from 49
-  of 62 to 57 (Persian names in English rows, server tiles, my panel's
-  status line), the title bar kept. Still off, outside the fork:
+  among them, and Privacy's 16.5 px captions and 19.5 px lines (11 lines a
+  pixel low, none left); in English a DM page from 50 of 83 to 71 and
+  Friends from 49 of 62 to 57 (Persian names in English rows, server tiles,
+  a DM's heading and its first line, message lines), Privacy's title, the
+  title bar and Privacy's captions kept. Still off, outside the fork:
   rows near the top of a long chat (the list's whole-pixel stacking,
   [Pixel snapping](#pixel-snapping)), in Persian the server tiles' "X" and a
   conversation's initials, which Bisim draws at 15.2 and 12.16 px where the
   web draws 15 and 12 (Vazirmatn's ascent or descent then rounds a pixel
-  deeper), my panel's status line, whose box stands half a pixel under the
-  web's, and Friends' heading in Persian, 1 px above the web's, which Bisim
+  deeper), my panel's status line in both languages, 1 px low in both
+  builds, whose box is laid out at 757.5 where the web's stands at 757, and
+  Friends' heading in Persian, 1 px above the web's, which Bisim
   draws on GPUI's default line where the web has 20 px (kept from the
   fraction its box's snap took off, it would land, but a message's time
   would stand a pixel above its author). Not seen running at 125 or 150 % (every display of the
