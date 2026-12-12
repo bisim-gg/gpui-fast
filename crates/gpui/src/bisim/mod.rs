@@ -19,6 +19,7 @@
 //! call into it, naming it by its full path (`crate::bisim::bidi::...`).
 //! Every upstream file Bisim changes, and why, is listed in `docs/bisim.md`.
 
+pub(crate) mod baseline;
 pub(crate) mod bidi;
 pub(crate) mod chips;
 pub(crate) mod decorations;

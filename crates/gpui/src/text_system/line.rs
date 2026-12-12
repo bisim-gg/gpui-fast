@@ -1,7 +1,7 @@
 use crate::{
     App, Bounds, DevicePixels, Half, Hsla, LineLayout, Pixels, Point, RenderGlyphParams, Result,
     SharedString, StrikethroughStyle, TextAlign, UnderlineStyle, Window, WrapBoundary,
-    WrappedLineLayout, black, fill, point, px, size, underline_y_offset,
+    WrappedLineLayout, black, fill, point, px, size,
 };
 use derive_more::{Deref, DerefMut};
 use smallvec::SmallVec;
@@ -558,9 +558,8 @@ fn paint_line(
         wrap_boundaries,
     );
     window.paint_layer(line_bounds, |window| {
-        let padding_top = (line_height - layout.ascent - layout.descent) / 2.;
-        let baseline_offset = point(px(0.), padding_top + layout.ascent);
-        let underline_y_offset = underline_y_offset(line_height, layout.ascent, layout.descent);
+        let (bisim_rows, mut baseline_offset, mut underline_y_offset) =
+            crate::bisim::baseline::first_row(line_height, layout, origin.y, window);
         let decoration_lookup =
             crate::bisim::decorations::DecorationRunLookup::new(decoration_runs);
         let mut wraps = wrap_boundaries.iter().peekable();
@@ -629,6 +628,7 @@ fn paint_line(
                         wraps.peek(),
                     );
                     glyph_origin.y += line_height;
+                    (baseline_offset.y, underline_y_offset) = bisim_rows.row(glyph_origin.y);
                 }
                 prev_glyph_position = glyph.position;
 
@@ -808,7 +808,8 @@ fn paint_line_background(
         // bisim: a run's chip, under the run backgrounds (`bisim::chips`).
         let at = (origin, line_height, &align, align_width);
         crate::bisim::chips::paint(at, layout, wrap_boundaries, window, cx);
-        let gaps = crate::bisim::chips::cuts(at, layout, wrap_boundaries, cx);
+        let grid = crate::bisim::baseline::RowGrid::of(window);
+        let gaps = crate::bisim::chips::cuts(at, layout, wrap_boundaries, grid, cx);
         let mut bisim_band = |quad| crate::bisim::chips::paint_band(&gaps, window, quad);
         let decoration_lookup =
             crate::bisim::decorations::DecorationRunLookup::new(decoration_runs);
@@ -946,7 +947,8 @@ mod tests {
     use super::*;
     use crate::{
         AppContext as _, Context, FontId, GlyphId, IntoElement, Render, ShapedGlyph, ShapedRun,
-        Styled, TestAppContext, TextRun, Underline, canvas, font, hsla,
+        Styled, TestAppContext, TextRun, Underline, bisim::baseline::underline_y, canvas, font,
+        hsla,
     };
     use std::rc::Rc;
 
@@ -1086,7 +1088,7 @@ mod tests {
                     )
                     .unwrap();
                     let start = px(origin_x + offset);
-                    let y = origin.y + underline_y_offset(line_height, line.ascent, line.descent);
+                    let y = underline_y(line_height, &line, origin.y, window);
                     assert_eq!(
                         strokes,
                         [
@@ -1172,7 +1174,7 @@ mod tests {
                 / 2.;
             let origin = point(px(40.25), px(10.25));
             let line_height = px(20.);
-            let y = origin.y + underline_y_offset(line_height, line.ascent, line.descent);
+            let y = underline_y(line_height, &line, origin.y, window);
             for (align, offset) in [
                 (TextAlign::Left, 0.),
                 (TextAlign::Center, 16.),
@@ -1241,7 +1243,8 @@ mod tests {
                     / 2.;
                 let origin = point(px(40.25), px(10.25));
                 let line_height = px(20.);
-                let y = origin.y + underline_y_offset(line_height, line.ascent, line.descent);
+                let y = underline_y(line_height, &line, origin.y, window);
+                let y2 = underline_y(line_height, &line, origin.y + line_height, window);
                 let wrapped = WrappedLine {
                     layout: Arc::new(WrappedLineLayout {
                         unwrapped_layout: line.layout,
@@ -1287,7 +1290,7 @@ mod tests {
                     strokes,
                     [
                         (0..4, point(start, y), width, style),
-                        (0..4, point(start, y + line_height), width, style),
+                        (0..4, point(start, y2), width, style),
                     ]
                 );
                 assert_underline_primitives_eq(&window.next_frame.scene.underlines, &original);

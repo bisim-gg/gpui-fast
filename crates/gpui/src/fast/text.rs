@@ -283,6 +283,7 @@ pub(crate) fn prepaint_text(
     }
     if let Some(inner) = layout.0.borrow_mut().as_mut() {
         inner.bounds = Some(bounds);
+        inner.bisim_row_residual = crate::bisim::baseline::laid_out_residual(bounds.origin);
     }
     crate::bisim::text_hit::note_alignment(layout, window, cx);
 }
@@ -529,6 +530,7 @@ fn measure_text(
             truncate_width,
             size: Some(Size::default()),
             bounds: None,
+            bisim_row_residual: Pixels::ZERO,
         });
         return Size::default();
     };
@@ -547,6 +549,7 @@ fn measure_text(
         truncate_width,
         size: Some(size),
         bounds: None,
+        bisim_row_residual: Pixels::ZERO,
     });
     size
 }
@@ -637,6 +640,7 @@ fn copy_measurement(inner: &TextLayoutInner) -> TextLayoutInner {
         truncate_width: inner.truncate_width,
         size: inner.size,
         bounds: None,
+        bisim_row_residual: Pixels::ZERO,
     }
 }
 

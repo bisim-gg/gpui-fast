@@ -1,6 +1,7 @@
 //! Tests of `bisim::chips`: a run drawn on a box of its own, its padding laid
 //! out with its text, hit tested, wrapped and painted.
 
+use crate::bisim::baseline::RowGrid;
 use crate::bisim::bidi::{CaretStops, wrap_logically};
 use crate::bisim::chips::{
     Cut, LEFT, Piece, RIGHT, TextChip, band_parts, chip_and_padding, chipped, cuts_with,
@@ -271,6 +272,7 @@ fn two_mentions_back_to_back_are_two_chips() {
         &TextAlign::Left,
         None,
         &[],
+        RowGrid::PLAIN,
     );
     assert_eq!(
         pieces
@@ -321,6 +323,7 @@ fn a_chip_cut_by_a_row_break_is_square_where_it_is_cut() {
         &TextAlign::Left,
         None,
         &wraps,
+        RowGrid::PLAIN,
     );
     // Baselines: (20 - 12 - 4) / 2 + 12 = 14, then 34.
     assert_eq!(
@@ -348,6 +351,7 @@ fn a_chip_beginning_a_row_begins_it_with_its_padding() {
         &TextAlign::Left,
         None,
         &wraps,
+        RowGrid::PLAIN,
     );
     assert_eq!(spans(&pieces), vec![((0., 48., 34.), true, true)]);
 }
@@ -365,6 +369,7 @@ fn a_chip_ending_a_row_keeps_its_padding_on_it() {
         &TextAlign::Left,
         None,
         &wraps,
+        RowGrid::PLAIN,
     );
     assert_eq!(spans(&pieces), vec![((20., 68., 14.), true, true)]);
 }
@@ -401,6 +406,7 @@ fn a_chip_beginning_a_right_to_left_row_ends_at_its_right_edge() {
         &TextAlign::Right,
         Some(px(60.)),
         &wrapped.wrap_boundaries,
+        RowGrid::PLAIN,
     );
     assert_eq!(pieces.len(), 1, "{pieces:?}");
     // The chip is the second row's logical start: its right end, rounded,
@@ -777,7 +783,7 @@ fn a_right_to_left_row_breaks_before_the_isolate_a_mention_opens() {
 /// fonts 12px above the baseline and 4px below.
 fn cuts(line: &LineLayout, wraps: &[WrapBoundary]) -> Vec<Cut> {
     let at = (point(px(0.), px(0.)), px(20.), &TextAlign::Left, None);
-    cuts_with(at, line, wraps, |_| (px(12.), px(4.))).into_vec()
+    cuts_with(at, line, wraps, RowGrid::PLAIN, |_| (px(12.), px(4.))).into_vec()
 }
 
 /// A band over `band` on the row at `row_top` as the cuts leave it: each

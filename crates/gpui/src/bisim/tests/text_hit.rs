@@ -78,6 +78,7 @@ fn text_layout(line: WrappedLine, bounds: Bounds<Pixels>, row: Pixels) -> TextLa
         truncate_width: None,
         size: Some(bounds.size),
         bounds: Some(bounds),
+        bisim_row_residual: px(0.),
     }))))
 }
 

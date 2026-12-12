@@ -1,4 +1,5 @@
 mod anchored;
+mod baseline;
 mod bidi;
 mod chips;
 mod decorations;

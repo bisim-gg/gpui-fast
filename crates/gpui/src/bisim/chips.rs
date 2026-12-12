@@ -49,6 +49,7 @@
 //!   A chip with `backgrounds_cover_padding` (one inside a closed spoiler)
 //!   is covered whole.
 
+use crate::bisim::baseline::{LineBaseline, RowGrid};
 use crate::bisim::run_size::{Variant, face_variant, has_chip, variant_id_of};
 use crate::{
     App, Bounds, Corners, Font, FontId, FontRun, GlyphId, Hsla, LineLayout, PaintQuad, Pixels,
@@ -441,7 +442,8 @@ pub(crate) fn paint(
     if !in_layout(layout) {
         return;
     }
-    for piece in pieces(origin, layout, line_height, align, align_width, wraps) {
+    let grid = RowGrid::of(window);
+    for piece in pieces(origin, layout, line_height, align, align_width, wraps, grid) {
         let Some((look, face, scale)) = chip(piece.chip) else {
             continue;
         };
@@ -532,6 +534,7 @@ pub(crate) fn pieces(
     align: &TextAlign,
     align_width: Option<Pixels>,
     wraps: &[WrapBoundary],
+    grid: RowGrid,
 ) -> Vec<Piece> {
     struct Open {
         chip: u32,
@@ -552,7 +555,14 @@ pub(crate) fn pieces(
             right_end: open.closing || !open.padded,
         });
     };
-    let baseline_offset = (line_height - layout.ascent - layout.descent) / 2. + layout.ascent;
+    // Each row's baseline where `paint_line` draws its glyphs.
+    let baseline = LineBaseline::new(
+        line_height,
+        layout.font_size,
+        layout.ascent,
+        layout.descent,
+        grid,
+    );
     let align_width = align_width.unwrap_or(layout.width);
     let mut wraps = wraps.iter().peekable();
     let mut glyph_origin = point(
@@ -611,7 +621,7 @@ pub(crate) fn pieces(
                         chip: chip_number,
                         start: glyph_origin.x,
                         top: glyph_origin.y,
-                        baseline: glyph_origin.y + baseline_offset,
+                        baseline: baseline.at(glyph_origin.y),
                         left_end: variant.pad == LEFT_PADDING,
                         padded,
                         closing: false,
@@ -653,13 +663,14 @@ pub(crate) fn cuts(
     at: (Point<Pixels>, Pixels, &TextAlign, Option<Pixels>),
     layout: &LineLayout,
     wraps: &[WrapBoundary],
+    grid: RowGrid,
     cx: &App,
 ) -> SmallVec<[Cut; 4]> {
     if !in_layout(layout) {
         return SmallVec::new();
     }
     let text_system = cx.text_system();
-    cuts_with(at, layout, wraps, |content| {
+    cuts_with(at, layout, wraps, grid, |content| {
         (
             text_system.ascent(content, layout.font_size),
             text_system.descent(content, layout.font_size).abs(),
@@ -673,13 +684,14 @@ pub(crate) fn cuts_with(
     (origin, line_height, align, align_width): (Point<Pixels>, Pixels, &TextAlign, Option<Pixels>),
     layout: &LineLayout,
     wraps: &[WrapBoundary],
+    grid: RowGrid,
     metrics: impl Fn(FontId) -> (Pixels, Pixels),
 ) -> SmallVec<[Cut; 4]> {
     let mut cuts = SmallVec::new();
     if !in_layout(layout) {
         return cuts;
     }
-    for piece in pieces(origin, layout, line_height, align, align_width, wraps) {
+    for piece in pieces(origin, layout, line_height, align, align_width, wraps, grid) {
         let Some((look, face, scale)) = chip(piece.chip) else {
             continue;
         };

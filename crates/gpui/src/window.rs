@@ -5864,6 +5864,7 @@ impl Window {
             .map(Into::into);
         let snapped_offset = self.pixel_snap_point(self.element_offset());
         bounds.origin += snapped_offset;
+        crate::bisim::baseline::note_laid_out(self, layout_id, bounds.origin);
         bounds
     }
 

@@ -596,6 +596,7 @@ pub(crate) struct TextLayoutInner {
     pub(crate) truncate_width: Option<Pixels>,
     pub(crate) size: Option<Size<Pixels>>,
     pub(crate) bounds: Option<Bounds<Pixels>>,
+    pub(crate) bisim_row_residual: Pixels, // bisim: `bisim::baseline::TextRows`
 }
 
 impl TextLayout {
@@ -646,6 +647,7 @@ impl TextLayout {
 
         let line_height = element_state.line_height;
         let mut line_origin = bounds.origin;
+        let _bisim_rows = crate::bisim::baseline::TextRows::enter(element_state.bisim_row_residual);
         let text_style = crate::fast::text_style::text_paint_style(window);
         for line in &element_state.lines {
             if matches!(pass, TextPaintPass::All | TextPaintPass::Background) {
