@@ -295,13 +295,18 @@ prints Persian test strings, which the console's code page cannot.
   the pointer took its brand fill and kept its light text; a tab left after
   it was the chosen one (no hover style while chosen, so its state was not
   kept) kept its hover text with no fill; a row after a scroll, and a title
-  right after a view opened, lit only at the next move. `note_painted_hover`
+  right after a view opened, lit only at the next move. `note_hover`
   now compares what it paints with what layout read, and when they differ
   asks for one more frame through `Window::on_next_frame` (`window.refresh()`
   is ignored while drawing), which builds the element's retained subtree
   again and notifies its view. One correction a frame, and none in the frame
   right after one, so a hover style that moves its element off the pointer
   settles as it painted instead of drawing at the display's rate.
+  A resize can draw again before the callback runs. Since 2026-12-15 the
+  mismatch on a text style marks the enclosing retained subtrees dirty for the
+  next draw, even if the callback is still pending or throttled. Otherwise
+  the hitbox already matches the painted state and the cached text keeps
+  the old colour (frame oracle, seed 1 step 37).
 - **A picture's edge sampled from the picture alone**
   (`gpui_windows::bisim::atlas_gutter`, Windows only; 2026-12-10): the
   atlas packs tiles side by side and a picture is sampled linearly, so a
@@ -643,7 +648,7 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 | `crates/gpui_windows/src/direct_write.rs`, run sizes | `layout_line_without_separators` takes each run's face from `bisim::run_size::face`, its size from `bisim::run_size::size`, sizes the first run once the line's metrics are read (`size_first_run`) and raises them for a larger run (`grown_metrics`); `bisim_sizes_runs` is `true` | DirectWrite lays a run out in its own size |
 | `crates/gpui/Cargo.toml` | `unicode-bidi` dependency (already a workspace dependency of `gpui_wgpu`) | UAX #9 |
 | `crates/gpui/src/text_system.rs`, underlines | `underline_y_offset` is the baseline and 1 px, in place of 0.618 of the descent (one line, and its comment); `UNDERLINE_DESCENT_OFFSET_FACTOR` goes | an underline where Chrome draws it |
-| `crates/gpui/src/fast/pointer.rs` | `note_painted_hover` keeps the state layout read and, when the hover it paints differs, calls `settle` (new, with its per-window record of the frame that last asked) | an element laid out with the hover it is painted with, one frame after a view changes under a still pointer |
+| `crates/gpui/src/fast/pointer.rs` | `note_hover` keeps the state layout read and, when the hover it paints differs, calls `settle` (new, with its per-window record of the frame that last asked) | an element laid out with the hover it is painted with, one frame after a view changes under a still pointer |
 | `crates/gpui/src/fast/tests/pointer.rs` | the gpui-kit#4072 test takes the frame asked for in place of its own `window.refresh()`; `hover_after_a_view_change` | the same |
 | `crates/gpui_windows/src/direct_write.rs`, spaces in Persian text | `DirectWriteState::bisim_neutrals` (`bisim::neutrals::NeutralFonts`) and its initial value; `select_and_cache_font` selects a family marked ` +rtl-neutrals` as the family without the mark (`bisim::neutrals::unmarked`), notes it (`bisim::neutrals::note`, which notes the family's ascent and descent for `bisim::strut` too) and keeps the id under the marked font; `layout_line_without_separators` calls `bisim::neutrals::apply` once the runs are set (one line); `glyph_for_char` is `pub(crate)` | a right-to-left sentence's spaces and punctuation in its letters' font, for a family that asks |
 | `crates/gpui_windows/src/direct_write.rs`, kerning | `apply_font_features` adds `kern` 1 beside `liga`, `clig` and `calt`, and takes a font's `kern` 0 as theirs (five lines) | Latin pairs kerned as Chrome kerns them ([What it does](#what-it-does)) |
