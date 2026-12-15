@@ -44,10 +44,11 @@ pub(crate) fn hit_test(window: &Window, frame: &Frame) -> HitTest {
 /// outside it first (macOS only sends `MouseExited`). Upstream only updates hover styles on
 /// mouse moves, so `hover` and `group_hover` stayed on; clear them on the exit too
 /// (gpui-kit#3552).
-pub(crate) fn note_painted_hover(
+pub(crate) fn note_hover(
+    element: &crate::Interactivity,
     state: &Option<std::rc::Rc<std::cell::RefCell<crate::ElementHoverState>>>,
     group: bool,
-    hitbox: &crate::HitboxId,
+    hitbox: crate::HitboxId,
     window: &mut Window,
 ) {
     let Some(state) = state else {
@@ -68,6 +69,22 @@ pub(crate) fn note_painted_hover(
     let current_view = window.current_view();
     let subtrees = crate::fast::retained::enclosing_retained_subtrees(window);
     if laid_out != hovered {
+        // A resize or another update can draw before the next-frame callback.
+        // Paint recorded the new hover, but the text still has the old colour.
+        // Keep neither this record nor a parent that could replay it whole.
+        // A fill already painted correctly needs no rebuild. Geometry still
+        // waits for the bounded correction below, as a hover can move itself.
+        let style = if group {
+            element.group_hover_style.as_ref().map(|s| s.style.as_ref())
+        } else {
+            element.hover_style.as_deref()
+        };
+        if style.is_some_and(|style| style.text.is_some()) {
+            window
+                .retained_state
+                .subtrees_dirty_next_frame
+                .extend(subtrees.iter().cloned());
+        }
         settle(window, current_view, &subtrees);
     }
     window.on_mouse_event(move |_: &MouseExitEvent, phase, window, cx| {

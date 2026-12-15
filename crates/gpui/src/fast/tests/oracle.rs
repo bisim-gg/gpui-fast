@@ -1067,3 +1067,10 @@ fn incremental_accessibility_trees_match_trees_built_from_scratch() {
         "the incremental window never drew a view again from its last frame"
     );
 }
+
+// Step 1 gives cell 18 a hover style under the pointer. A second draw
+// before the next-frame callback must pick up the new text colour.
+#[test]
+fn seed_29_keeps_hover_in_sync() {
+    run(29, 60, false);
+}
