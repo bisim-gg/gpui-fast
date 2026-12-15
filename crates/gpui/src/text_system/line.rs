@@ -628,7 +628,8 @@ fn paint_line(
                         wraps.peek(),
                     );
                     glyph_origin.y += line_height;
-                    (baseline_offset.y, underline_y_offset) = bisim_rows.row(glyph_origin.y);
+                    (baseline_offset.y, underline_y_offset) =
+                        crate::bisim::baseline::LineBaseline::row(bisim_rows, glyph_origin.y);
                 }
                 prev_glyph_position = glyph.position;
 
@@ -947,7 +948,7 @@ mod tests {
     use super::*;
     use crate::{
         AppContext as _, Context, FontId, GlyphId, IntoElement, Render, ShapedGlyph, ShapedRun,
-        Styled, TestAppContext, TextRun, Underline, bisim::baseline::underline_y, canvas, font,
+        Styled, TestAppContext, TextRun, Underline, canvas, font,
         hsla,
     };
     use std::rc::Rc;
@@ -1088,7 +1089,7 @@ mod tests {
                     )
                     .unwrap();
                     let start = px(origin_x + offset);
-                    let y = underline_y(line_height, &line, origin.y, window);
+                    let y = crate::bisim::baseline::underline_y(line_height, &line, origin.y, window);
                     assert_eq!(
                         strokes,
                         [
@@ -1174,7 +1175,7 @@ mod tests {
                 / 2.;
             let origin = point(px(40.25), px(10.25));
             let line_height = px(20.);
-            let y = underline_y(line_height, &line, origin.y, window);
+            let y = crate::bisim::baseline::underline_y(line_height, &line, origin.y, window);
             for (align, offset) in [
                 (TextAlign::Left, 0.),
                 (TextAlign::Center, 16.),
@@ -1243,8 +1244,7 @@ mod tests {
                     / 2.;
                 let origin = point(px(40.25), px(10.25));
                 let line_height = px(20.);
-                let y = underline_y(line_height, &line, origin.y, window);
-                let y2 = underline_y(line_height, &line, origin.y + line_height, window);
+                let y = crate::bisim::baseline::underline_y(line_height, &line, origin.y, window);
                 let wrapped = WrappedLine {
                     layout: Arc::new(WrappedLineLayout {
                         unwrapped_layout: line.layout,
@@ -1290,7 +1290,14 @@ mod tests {
                     strokes,
                     [
                         (0..4, point(start, y), width, style),
-                        (0..4, point(start, y2), width, style),
+                        (
+                            0..4,
+                            point(start, crate::bisim::baseline::underline_y(
+                                line_height, &wrapped.layout.unwrapped_layout, origin.y + line_height, window,
+                            )),
+                            width,
+                            style,
+                        ),
                     ]
                 );
                 assert_underline_primitives_eq(&window.next_frame.scene.underlines, &original);
