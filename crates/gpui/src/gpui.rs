@@ -184,6 +184,7 @@ pub use subscription::*;
 pub use svg_renderer::*;
 pub use taffy::{AvailableSpace, LayoutId};
 pub use text_system::*;
+pub use bisim::text_effect::{TextEffect, text_effect};
 pub use util::{FutureExt, Timeout};
 pub use view::*;
 pub use window::*;

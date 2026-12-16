@@ -39,6 +39,7 @@ pub(crate) mod run_size;
 pub(crate) mod smooth_scroll;
 pub(crate) mod snap;
 pub(crate) mod text_direction;
+pub(crate) mod text_effect;
 pub(crate) mod text_hit;
 pub mod toast;
 pub(crate) mod tooltip;
