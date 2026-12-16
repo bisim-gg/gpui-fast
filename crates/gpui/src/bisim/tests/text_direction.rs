@@ -93,6 +93,29 @@ fn caret_stops_follow_a_forced_right_to_left_base() {
 }
 
 #[test]
+fn a_repositioned_tab_keeps_the_base_and_refreshes_the_caret_stops() {
+    let text = "ab\t";
+    let make = |gap| {
+        layout(
+            text,
+            gap + 20.,
+            vec![glyph_at(0., 2), glyph_at(gap, 0), glyph_at(gap + 10., 1)],
+        )
+    };
+    let mut line = ShapedLine {
+        layout: Arc::new(make(10.)),
+        text: text.into(),
+        decoration_runs: SmallVec::new(),
+    };
+    note_forced_line(&line.layout, LayoutDirection::Rtl);
+    assert_eq!(line.x_for_index(1), px(20.));
+    line.reposition_glyphs(make(25.));
+    assert_eq!(line.paragraph_direction(), Some(LayoutDirection::Rtl));
+    assert_eq!(line.x_for_index(1), px(35.));
+    assert_eq!(line.x_for_index(text.len()), px(0.));
+}
+
+#[test]
 fn a_forced_right_to_left_paragraph_wraps_in_logical_order() {
     // "ab cd", each character 10px, laid out right to left on one line: "cd"
     // on the left, the space, "ab" on the right.

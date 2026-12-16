@@ -5,7 +5,7 @@ use crate::bisim::baseline::RowGrid;
 use crate::bisim::bidi::{CaretStops, wrap_logically};
 use crate::bisim::chips::{
     Cut, LEFT, Piece, RIGHT, TextChip, band_parts, chip_and_padding, chipped, cuts_with,
-    keep_breaks, lay_out, pieces,
+    keep_breaks, pieces,
 };
 use crate::{
     App, AppContext as _, Context, FontId, FontRun, GlyphId, IntoElement, LineLayout,
@@ -23,6 +23,7 @@ fn code() -> TextChip {
         background: red(),
         corner_radius: px(4.),
         padding_x: px(4.),
+        padding_start: px(0.),
         padding_y: px(2.),
         inline_block: false,
         nowrap: false,
@@ -37,6 +38,7 @@ fn mention() -> TextChip {
         background: red(),
         corner_radius: px(3.),
         padding_x: px(2.),
+        padding_start: px(0.),
         padding_y: px(0.),
         inline_block: false,
         nowrap: true,
@@ -86,6 +88,16 @@ fn glyphs(layout: &LineLayout) -> Vec<(usize, f32, u8)> {
             })
         })
         .collect()
+}
+
+fn lay_out(line: &mut LineLayout, text: &str, runs: &[FontRun], platform: &NoopTextSystem) {
+    crate::bisim::chips::lay_out(
+        line,
+        text,
+        runs,
+        platform,
+        crate::bisim::bidi::automatic_base(text),
+    );
 }
 
 fn runs(runs: &[(usize, FontId)]) -> Vec<FontRun> {
@@ -798,6 +810,59 @@ fn band(
         .into_iter()
         .map(|(x, y)| (x.start.0, x.end.0, y.map(|y| (y.start.0, y.end.0))))
         .collect()
+}
+
+#[test]
+fn start_only_padding_follows_the_paragraph_and_wraps_once_with_the_chip() {
+    let mark = TextChip {
+        padding_start: px(6.),
+        ..TextChip::default()
+    };
+    let (ltr, _) = left_to_right(mark);
+    assert_eq!(ltr.width, px(86.));
+    assert_eq!(glyphs(&ltr)[3].1, 26.);
+    let wraps = [boundary_at(&ltr, 2)];
+    assert_eq!(band(&ltr, &wraps, (0., 66.), 20.), vec![(6., 66., None)]);
+    let (rtl, _) = right_to_left(mark);
+    assert_eq!(rtl.width, px(86.));
+    assert_eq!(
+        band(&rtl, &[], (0., 86.), 0.),
+        vec![(0., 50., None), (56., 86., None)]
+    );
+    let (both, _) = right_to_left(TextChip {
+        padding_x: px(2.),
+        ..mark
+    });
+    assert_eq!(
+        band(&both, &[], (0., 90.), 0.),
+        vec![(0., 30., None), (32., 52., None), (60., 90., None)]
+    );
+}
+
+#[test]
+fn start_padding_for_an_opposite_direction_chip_uses_the_base_even_when_forced() {
+    let text = "rt اب";
+    let mark = TextChip {
+        padding_start: px(6.),
+        ..TextChip::default()
+    };
+    let runs = runs(&[(3, FontId(0)), (4, chipped(FontId(0), 1., mark))]);
+    let mut ltr = layout(text, &[(0, 0.), (1, 10.), (2, 20.), (5, 30.), (3, 40.)]);
+    lay_out(&mut ltr, text, &runs, &NoopTextSystem::new());
+    assert_eq!(glyphs(&ltr)[4].1, 36.);
+    assert_eq!(ltr.width, px(56.));
+    let mut rtl = layout(text, &[(5, 0.), (3, 10.), (2, 20.), (0, 30.), (1, 40.)]);
+    crate::bisim::chips::lay_out(
+        &mut rtl,
+        text,
+        &runs,
+        &NoopTextSystem::new(),
+        crate::LayoutDirection::Rtl,
+    );
+    assert_eq!(
+        band(&rtl, &[], (0., 56.), 0.),
+        vec![(0., 20., None), (26., 56., None)]
+    );
 }
 
 #[test]

@@ -166,7 +166,13 @@ pub(crate) fn shape_line(
         in_visual_order(&mut layout);
     }
     // A run's chip, once the line is in its final order.
-    crate::bisim::chips::lay_out(&mut layout, text, runs, cache.platform_text_system.as_ref());
+    crate::bisim::chips::lay_out(
+        &mut layout,
+        text,
+        runs,
+        cache.platform_text_system.as_ref(),
+        base,
+    );
     layout
 }
 
@@ -764,6 +770,18 @@ fn push_x_range(ranges: &mut SmallVec<[Range<Pixels>; 2]>, start_x: Pixels, end_
 /// reaches through `Deref` and which walk glyphs as if they were in logical
 /// order; a line without right-to-left text answers exactly as they do.
 impl ShapedLine {
+    /// Install a new layout of the same text after its glyphs have moved
+    /// (for example to expand tabs). Keep an explicitly forced paragraph
+    /// direction, and recompute the caret stops from their new positions.
+    pub fn reposition_glyphs(&mut self, layout: LineLayout) {
+        debug_assert_eq!(layout.len, self.text.len());
+        let base = crate::bisim::line_notes::forced_line(&self.layout);
+        self.layout = Arc::new(layout);
+        if let Some(base) = base {
+            crate::bisim::line_notes::note_forced_line(&self.layout, base);
+        }
+    }
+
     /// The index of the character at the given x coordinate.
     pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
         match crate::bisim::line_notes::line_stops(&self.layout, &self.text) {

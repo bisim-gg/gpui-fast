@@ -52,9 +52,9 @@
 use crate::bisim::baseline::{LineBaseline, RowGrid};
 use crate::bisim::run_size::{Variant, face_variant, has_chip, variant_id_of};
 use crate::{
-    App, Bounds, Corners, Font, FontId, FontRun, GlyphId, Hsla, LineLayout, PaintQuad, Pixels,
-    PlatformTextSystem, Point, ShapedGlyph, ShapedRun, TextAlign, Window, WrapBoundary, fill,
-    point, size,
+    App, Bounds, Corners, Font, FontId, FontRun, Hsla, LayoutDirection, LineLayout, PaintQuad,
+    Pixels, PlatformTextSystem, Point, ShapedGlyph, ShapedRun, TextAlign, Window, WrapBoundary,
+    fill, point, size,
 };
 use collections::FxHashMap;
 use parking_lot::RwLock;
@@ -71,6 +71,9 @@ pub struct TextChip {
     /// How far it reaches past the text at each end. Laid out: the text after
     /// it moves, as CSS `padding-inline` moves it.
     pub padding_x: Pixels,
+    /// Additional space at the paragraph's inline start only. The paragraph
+    /// base determines the side even if the chip's own text reads the other way.
+    pub padding_start: Pixels,
     /// How far it reaches above and below the text's content area (or line
     /// box). Painted only: the line keeps its height, as CSS paints the
     /// `padding-block` of an inline box.
@@ -97,7 +100,7 @@ pub struct TextChip {
 }
 
 impl TextChip {
-    fn key(&self) -> [u32; 11] {
+    fn key(&self) -> [u32; 12] {
         [
             self.background.h.to_bits(),
             self.background.s.to_bits(),
@@ -105,12 +108,19 @@ impl TextChip {
             self.background.a.to_bits(),
             self.corner_radius.0.to_bits(),
             self.padding_x.0.to_bits(),
+            self.padding_start.0.to_bits(),
             self.padding_y.0.to_bits(),
             self.inline_block as u32,
             self.nowrap as u32,
             self.content_font.map_or(0, |font| font.0 as u32 + 1),
             self.backgrounds_cover_padding as u32,
         ]
+    }
+
+    fn side_padding(&self, rtl: bool) -> (Pixels, Pixels) {
+        let both = self.padding_x.max(Pixels::ZERO);
+        let start = both + self.padding_start.max(Pixels::ZERO);
+        if rtl { (both, start) } else { (start, both) }
     }
 
     fn keeps_whole(&self) -> bool {
@@ -149,7 +159,7 @@ impl Font {
 struct Registry {
     /// The looks [`Font::chip`] was given, by number less one.
     looks: Vec<TextChip>,
-    looks_by_key: FxHashMap<[u32; 11], u32>,
+    looks_by_key: FxHashMap<[u32; 12], u32>,
     /// Each chip's look, and the face and scale of the font that asked for
     /// it (its content area), by number less one.
     chips: Vec<(u32, FontId, f32)>,
@@ -209,6 +219,11 @@ fn chip(chip: u32) -> Option<(TextChip, FontId, f32)> {
 const NOT_PADDING: u8 = 0;
 const LEFT_PADDING: u8 = 1;
 const RIGHT_PADDING: u8 = 2;
+// A one-sided chip also marks its unpadded end so it is rounded only on
+// the correct row. Keep the paragraph direction for selection after wrapping.
+const LEFT_EDGE: u8 = 4;
+const RIGHT_EDGE: u8 = 8;
+const START_ON_RIGHT: u8 = 16;
 
 /// Whether `layout` holds a chip, read from its runs' ids.
 pub(crate) fn in_layout(layout: &LineLayout) -> bool {
@@ -284,6 +299,7 @@ pub(crate) fn lay_out(
     text: &str,
     runs: &[FontRun],
     platform: &dyn PlatformTextSystem,
+    base: LayoutDirection,
 ) {
     if !runs.iter().any(|run| has_chip(run.font_id)) || layout.len != text.len() {
         return;
@@ -331,14 +347,20 @@ pub(crate) fn lay_out(
         .map(|((_, chip_number), ends)| {
             let (first, _) = (*ends)?;
             let (look, _, _) = chip(*chip_number)?;
-            if look.padding_x <= Pixels::ZERO {
+            let rtl = look.padding_start > Pixels::ZERO && base == LayoutDirection::Rtl;
+            let (left, right) = look.side_padding(rtl);
+            if left == Pixels::ZERO && right == Pixels::ZERO {
                 return None;
             }
-            let (face, _) = face_and_scale(glyphs[first].0);
-            let blank = platform.glyph_for_char(face, ' ')?;
-            Some((look.padding_x, blank))
+            let blank = if left > Pixels::ZERO {
+                let (face, _) = face_and_scale(glyphs[first].0);
+                Some(platform.glyph_for_char(face, ' ')?)
+            } else {
+                None
+            };
+            Some((left, right, blank, rtl))
         })
-        .collect::<SmallVec<[Option<(Pixels, GlyphId)>; 4]>>();
+        .collect::<SmallVec<[_; 4]>>();
 
     let mut placed: Vec<(FontId, ShapedGlyph)> = Vec::with_capacity(glyphs.len() + stretches.len());
     let mut shift = Pixels::ZERO;
@@ -351,12 +373,13 @@ pub(crate) fn lay_out(
         };
         let chip_number = stretches[stretch].1;
         let (first, last) = ends[stretch].unwrap_or((ix, ix));
-        let padding = paddings[stretch];
+        let (left, right, blank, rtl) = paddings[stretch].unwrap_or_default();
+        let mut pad = if rtl { START_ON_RIGHT } else { NOT_PADDING };
         if ix == first
-            && let Some((width, blank)) = padding
+            && let Some(blank) = blank
         {
             placed.push((
-                chip_id(*font_id, chip_number, LEFT_PADDING),
+                chip_id(*font_id, chip_number, pad | LEFT_PADDING),
                 ShapedGlyph {
                     id: blank,
                     position: point(glyph.position.x + shift, glyph.position.y),
@@ -364,21 +387,21 @@ pub(crate) fn lay_out(
                     is_emoji: false,
                 },
             ));
-            shift += width;
+            shift += left;
+        } else if ix == first && right > Pixels::ZERO {
+            pad |= LEFT_EDGE;
         }
         let mut moved = glyph.clone();
         moved.position.x += shift;
-        let pad = if ix == last && padding.is_some() {
-            RIGHT_PADDING
-        } else {
-            NOT_PADDING
-        };
-        placed.push((chip_id(*font_id, chip_number, pad), moved));
-        if pad == RIGHT_PADDING
-            && let Some((width, _)) = padding
-        {
-            shift += width;
+        if ix == last {
+            if right > Pixels::ZERO {
+                pad |= RIGHT_PADDING;
+            } else if left > Pixels::ZERO {
+                pad |= RIGHT_EDGE;
+            }
+            shift += right;
         }
+        placed.push((chip_id(*font_id, chip_number, pad), moved));
     }
 
     let mut runs: Vec<ShapedRun> = Vec::with_capacity(layout.runs.len() + 2);
@@ -521,6 +544,7 @@ pub(crate) struct Piece {
     /// no padding: rounded.
     pub(crate) left_end: bool,
     pub(crate) right_end: bool,
+    start_on_right: bool,
 }
 
 /// The parts of `layout`'s chips on each of its rows, where
@@ -543,6 +567,7 @@ pub(crate) fn pieces(
         baseline: Pixels,
         left_end: bool,
         padded: bool,
+        start_on_right: bool,
         closing: bool,
     }
     let close = |open: Open, end: Pixels, pieces: &mut Vec<Piece>| {
@@ -553,6 +578,7 @@ pub(crate) fn pieces(
             baseline: open.baseline,
             left_end: open.left_end || !open.padded,
             right_end: open.closing || !open.padded,
+            start_on_right: open.start_on_right,
         });
     };
     // Each row's baseline where `paint_line` draws its glyphs.
@@ -587,7 +613,10 @@ pub(crate) fn pieces(
             0
         };
         let padded = chip_number != 0
-            && chip(chip_number).is_some_and(|(look, _, _)| look.padding_x > Pixels::ZERO);
+            && chip(chip_number).is_some_and(|(look, _, _)| {
+                look.padding_x > Pixels::ZERO || look.padding_start > Pixels::ZERO
+            });
+        let starts = variant.pad & (LEFT_PADDING | LEFT_EDGE) != 0;
         for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
             glyph_origin.x += glyph.position.x - previous_x;
             if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
@@ -610,8 +639,7 @@ pub(crate) fn pieces(
             if open.as_ref().is_some_and(|open| open.closing) {
                 close(open.take().unwrap(), glyph_origin.x, &mut pieces);
             }
-            let continues = open.as_ref().is_some_and(|open| open.chip == chip_number)
-                && variant.pad != LEFT_PADDING;
+            let continues = open.as_ref().is_some_and(|open| open.chip == chip_number) && !starts;
             if !continues {
                 if let Some(open) = open.take() {
                     close(open, glyph_origin.x, &mut pieces);
@@ -622,13 +650,14 @@ pub(crate) fn pieces(
                         start: glyph_origin.x,
                         top: glyph_origin.y,
                         baseline: baseline.at(glyph_origin.y),
-                        left_end: variant.pad == LEFT_PADDING,
+                        left_end: starts,
+                        start_on_right: variant.pad & START_ON_RIGHT != 0,
                         padded,
                         closing: false,
                     });
                 }
             }
-            if variant.pad == RIGHT_PADDING
+            if variant.pad & (RIGHT_PADDING | RIGHT_EDGE) != 0
                 && let Some(open) = open.as_mut()
             {
                 open.closing = true;
@@ -698,14 +727,14 @@ pub(crate) fn cuts_with(
         if look.backgrounds_cover_padding {
             continue;
         }
-        let padding = look.padding_x.max(Pixels::ZERO);
+        let (left, right) = look.side_padding(piece.start_on_right);
         let text_start = if piece.left_end {
-            (piece.x.start + padding).min(piece.x.end)
+            (piece.x.start + left).min(piece.x.end)
         } else {
             piece.x.start
         };
         let text_end = if piece.right_end {
-            (piece.x.end - padding).max(text_start)
+            (piece.x.end - right).max(text_start)
         } else {
             piece.x.end
         };
