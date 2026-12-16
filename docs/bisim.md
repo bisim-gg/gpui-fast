@@ -568,7 +568,8 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
 - `ShapedLine::x_ranges_for_range`, `ShapedLine::paragraph_direction`,
   `WrappedLine::x_ranges_for_range`, `WrappedLine::paragraph_direction` (the
   base a line was shaped with, forced or its own), and the bidi-aware shadows
-  listed above.
+  listed above. `ShapedLine::reposition_glyphs` retains that base and recomputes
+  caret stops after GPUI Kit expands tabs.
 - `TextLayout::selection_for_drag(anchor, focus) -> Range<usize>` and
   `TextLayout::selection_edge_for_drag(position, rest_after) -> usize`
   (`bisim::drag_select`): what a drag selects of a painted text, as a
@@ -1406,7 +1407,9 @@ TextRun { font: font("Consolas").size_adjust(0.85).chip(code), background_color:
 
 `Font::chip(TextChip)` is the API. `TextChip` holds the box's colour
 (`background`), `corner_radius`, `padding_x` (at each end, laid out: the
-text after it moves, as CSS `padding-inline`), `padding_y` (above and
+text after it moves, as CSS `padding-inline`), `padding_start` (additional
+space on the paragraph's start side only, including a wrapped row's first
+cluster, for the edited mark's 6 px gap), `padding_y` (above and
 below, painted only: the line keeps its height, as CSS paints an inline
 box's block padding), `inline_block` (the box stands on the run's line box,
 the line height at its scale, rather than its content area, and takes no
