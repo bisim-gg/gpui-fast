@@ -36,7 +36,7 @@ pub(crate) fn isolated() -> Option<&'static TestClipboard> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{ClipboardItem, for_test};
 
     #[test]
     fn only_the_explicit_offscreen_test_keeps_a_private_clipboard() {
