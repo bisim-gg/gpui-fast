@@ -68,6 +68,9 @@ fn get_clipboard_data(format: u32) -> Option<LockedGlobal> {
 }
 
 pub(crate) fn write_to_clipboard(item: ClipboardItem) {
+    if let Some(clip) = crate::bisim::clipboard::isolated() {
+        return clip.write(item);
+    }
     let Some(_clip) = ClipboardGuard::open() else {
         return;
     };
@@ -90,6 +93,9 @@ pub(crate) fn write_to_clipboard(item: ClipboardItem) {
 }
 
 pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
+    if let Some(clip) = crate::bisim::clipboard::isolated() {
+        return clip.read();
+    }
     let _clip = ClipboardGuard::open()?;
 
     let mut entries = Vec::new();

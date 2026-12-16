@@ -23,6 +23,7 @@
 //! Everything Bisim changes in gpui-fast is listed in `docs/bisim.md`.
 
 pub(crate) mod app_fonts;
+pub(crate) mod clipboard;
 pub(crate) mod atlas_gutter;
 #[cfg(test)]
 mod chips;
