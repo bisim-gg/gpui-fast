@@ -577,6 +577,9 @@ fn paint_line(
             ),
             origin.y,
         );
+        let ink = crate::bisim::text_effect::paint(
+            layout, glyph_origin + baseline_offset, decoration_runs, !wrap_boundaries.is_empty(), window,
+        );
         let mut prev_glyph_position = Point::default();
         let mut max_glyph_size = size(px(0.), px(0.));
         let mut first_glyph_x = origin.x;
@@ -722,7 +725,7 @@ fn paint_line(
                             glyph.id,
                             layout.font_size,
                         )?;
-                    } else {
+                    } else if let crate::bisim::text_effect::Paint::Glyphs = ink {
                         crate::fast::glyphs::LineGlyphPainter::paint_glyph(
                             &mut glyph_painter,
                             window,

@@ -561,6 +561,23 @@ All of it exported from `gpui.rs` or defined in `bisim/`:
 - `Font::letter_spacing(em)`: the font with its characters `em` ems further
   apart, as CSS draws `letter-spacing: <em>em`
   ([Letter spacing](#letter-spacing)).
+- `gpui::text_effect(effect, child)` and `gpui::TextEffect` (2026-12-16).
+  Wrap a short label to paint a horizontal gradient or a glow from its
+  normal foreground and a second RGB colour. `bisim::text_effect` uses
+  shaped positions at device scale, preserving RTL ordering, truncation,
+  hit tests and colour emoji. The gradient always runs from physical left
+  to right. Glow approximates CSS shadows by blurring the coverage mask
+  at half the shadow radius. Dark uses 0.45em and 0.12em, light 0.35em
+  with 40% opacity. Normal painting stays in place for wrapped lines,
+  selections, chips, mixed colours, unsupported raster data or a full budget.
+  The label owns one image in element state and removes its atlas entry on
+  drop. Keys include glyphs, relative positions, colour, effect and scale.
+  The limit is 128 glyphs, 128 Ki pixels each for the stamp and summed
+  glyph areas, and a 12 MiB budget per UI thread for the stamps, glyph
+  keys and live pixel data in CPU images and atlas tiles. There is no
+  cache or mask allocation for plain labels. `bisim::text_effect::tests`
+  checks pixels, placement, storage and eviction. The Windows test
+  `bisim::text_effect` runs real DirectWrite in a headless test window.
 - `gpui::TextChip` and `Font::chip(chip)` (2026-12-10): the font's text
   drawn on a box with rounded corners and padding, the padding at its sides
   laid out ([Chips](#chips)); `TextChip::backgrounds_cover_padding`, for a
@@ -624,6 +641,8 @@ From gpui-fast's point of view each of these is upstream, `fast/` included.
 |---|---|---|
 | `crates/gpui_windows/src/direct_write.rs` | Zed PR #67281 verbatim: `DrawGlyphRun`, `StringIndexConverter`, `glyph_utf16_start_indices`, tests; `ClusterAnalyzer` removed | RTL runs were drawn reversed. Expect conflicts until upstream merges #67281, then take upstream's. |
 | `crates/gpui/src/text_system/line_layout.rs` | #67281's `LineLayout::split_at` partition; hooks: `layout_line` shapes through `bisim::bidi::shape_line`, `layout_wrapped_line` passes the result through `bisim::bidi::wrap_logically`, and both first hand a line with a forced direction to `bisim::bidi::forced_line` / `forced_wrapped`; `apply_force_width_to_layout` is `pub(crate)` | base direction, logical wrapping, forced direction |
+| `crates/gpui/src/gpui.rs`, text effects | re-exports `TextEffect` and `text_effect` | public API |
+| `crates/gpui/src/text_system/line.rs`, text effects | `paint_line` calls `bisim::text_effect::paint` after alignment and skips monochrome glyphs only if it succeeded | styled label text |
 | `crates/gpui/src/text_system/line.rs`, chips | the three `has_background` early returns and `paint_line_background`'s also go on for a line holding a chip (`bisim::chips::in_layout`), and `paint_line_background` paints its chips first (`bisim::chips::paint`, two lines) | a chip's box, under a selection's background ([Chips](#chips)) |
 | `crates/gpui/src/text_system/line_layout.rs`, chips | `compute_wrap_boundaries` drops the break opportunities inside a chip kept whole (`bisim::chips::keep_breaks`, one line) | a mention and a time never cut ([Chips](#chips)) |
 | `crates/gpui/src/text_system/line_layout.rs`, a break before an isolate | `compute_wrap_boundaries` gives back the break opportunities before bidi formatting characters, which have no glyph (`bisim::bidi::breaks_before_controls`, two lines) | the word before a mention stays on its row, as the web breaks it |

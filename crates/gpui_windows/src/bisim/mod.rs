@@ -27,6 +27,8 @@ pub(crate) mod clipboard;
 pub(crate) mod atlas_gutter;
 #[cfg(test)]
 mod chips;
+#[cfg(test)]
+mod text_effect;
 pub(crate) mod glass;
 #[cfg(test)]
 mod kerning;
