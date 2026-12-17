@@ -169,6 +169,7 @@ pub(crate) struct Scope {
 /// unchanged. An ordinary rectangular scene never allocates any scope data.
 #[derive(Default)]
 pub(crate) struct SceneClips {
+    pub(crate) zooms: Vec<crate::bisim::center_scale::Zoom>,
     pub(crate) scopes: Vec<Scope>,
     active: Vec<usize>,
     pub(crate) compiled: bool,
@@ -200,6 +201,7 @@ impl SceneClips {
 pub(crate) fn clear(scene: &mut Scene) {
     scene.fast_rounded_clip.native_batches = None;
     scene.fast_rounded_clip.scopes.clear();
+    scene.fast_rounded_clip.zooms.clear();
     scene.fast_rounded_clip.active.clear();
     scene.fast_rounded_clip.compiled = false;
 }

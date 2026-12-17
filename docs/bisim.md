@@ -2747,6 +2747,19 @@ goes beside it, as a key-down's physical key does (`bisim_keys`):
   whether Windows takes a `file:///` address with a Persian folder was not
   run, nor a WebP (Bisim's app hands it a PNG).
 
+## Centered popup motion
+
+`Window::with_center_scale` paints a temporary panel around its final center. The scale applies
+to that panel's display list only. Layout, scrolling, hit targets and the backdrop stay anchored.
+Use the method inside the deferred panel. `window.rs` exposes `with_element_opacity` for the matching fade.
+
+- `crates/gpui/src/bisim/center_scale.rs` records non-overlapping ranges on the window scene.
+  Nested scopes keep the outer scale. Text and icons reuse atlas entries at the window's normal DPI.
+- `fast/rounded_clip.rs` owns these ranges until the next frame. `fast/rounded_clip_scene.rs`
+  applies them to the drawn primitives and their clips while compiling the scene. The original
+  operations remain unscaled for replay. A frame at rest keeps the existing path.
+- `path_winding.rs` also scales the tile geometry and curve coefficients when moving a binned path.
+
 ## Tests
 
 - `cargo test -p gpui --features test-support --lib bisim`: caret stops,
