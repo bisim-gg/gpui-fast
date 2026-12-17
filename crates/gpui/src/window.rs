@@ -4724,7 +4724,9 @@ impl Window {
         result
     }
 
-    pub(crate) fn with_element_opacity<R>(
+    /// Multiply descendant opacity during prepaint or paint. Used with
+    /// the centered popup transform in `crate::bisim::center_scale`.
+    pub fn with_element_opacity<R>(
         &mut self,
         opacity: Option<f32>,
         f: impl FnOnce(&mut Self) -> R,

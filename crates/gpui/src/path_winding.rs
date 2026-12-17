@@ -87,18 +87,18 @@ impl PathTiles {
         &self.curves
     }
 
-    /// These tiles moved by `delta` device pixels, as gpui-fast's layers
-    /// move what they reuse. Curves keep their shape: only their end points
-    /// carry a position.
+    /// Move these tiles by the offset of a reused gpui-fast layer.
     pub(crate) fn translated(&self, delta: Point<f32>) -> Self {
-        let mv = |p: Point<f32>| point(p.x + delta.x, p.y + delta.y);
+        self.transformed(1., delta)
+    }
+
+    /// Bisim: scale already-binned paths before translating their tile geometry.
+    pub(crate) fn transformed(&self, factor: f32, delta: Point<f32>) -> Self {
+        let mv = |p: Point<f32>| point(p.x * factor + delta.x, p.y * factor + delta.y);
         Self {
             bounds: Bounds {
-                origin: point(
-                    self.bounds.origin.x + ScaledPixels(delta.x),
-                    self.bounds.origin.y + ScaledPixels(delta.y),
-                ),
-                size: self.bounds.size,
+                origin: self.bounds.origin.map(|v| v * factor) + delta.map(ScaledPixels),
+                size: self.bounds.size.map(|v| v * factor),
             },
             tiles: self
                 .tiles
@@ -118,7 +118,7 @@ impl PathTiles {
                 .map(|curve| PathCurve {
                     p0: mv(curve.p0),
                     p1: mv(curve.p1),
-                    ..*curve
+                    ..curve.scaled(factor)
                 })
                 .collect(),
         }

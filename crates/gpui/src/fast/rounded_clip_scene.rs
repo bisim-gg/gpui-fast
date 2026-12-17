@@ -23,7 +23,9 @@ const GEOMETRY_KEY: LayerKey = LayerKey(u32::MAX);
 /// Materialize private paint scopes as existing, renderer-readable layer
 /// objects. Preserve the original operation stream for retained paint ranges.
 pub(crate) fn compile(scene: &mut Scene) {
-    if scene.fast_rounded_clip.scopes.is_empty() || scene.fast_rounded_clip.compiled {
+    if scene.fast_rounded_clip.compiled
+        || (scene.fast_rounded_clip.scopes.is_empty() && scene.fast_rounded_clip.zooms.is_empty())
+    {
         return;
     }
     // The platform reads the original placements for layout, stacking, and
@@ -52,9 +54,12 @@ pub(crate) fn compile(scene: &mut Scene) {
     let mut stack = vec![new_scene(trees.take(None))];
     let mut shapes = Vec::new();
     let mut redundant = Vec::new();
-    for operation in &operations {
+    let mut zooms = scene.fast_rounded_clip.zooms.as_slice();
+    for (index, operation) in operations.iter().enumerate() {
+        let scale = crate::bisim::center_scale::Zoom::at(&mut zooms, index);
         match operation {
             PaintOperation::FastRoundedClip(ClipOperation::Begin(shape)) => {
+                let shape = &scale.map_or(*shape, |s| s.shape(*shape));
                 let already_active = shapes.contains(shape);
                 redundant.push(already_active);
                 shapes.push(*shape);
@@ -119,10 +124,13 @@ pub(crate) fn compile(scene: &mut Scene) {
                     stack.last_mut().unwrap().insert_primitive(*view);
                 }
             }
-            PaintOperation::Primitive(primitive) => stack
-                .last_mut()
-                .unwrap()
-                .insert_primitive(primitive.clone()),
+            PaintOperation::Primitive(primitive) => {
+                let mut primitive = primitive.clone();
+                if let Some(scale) = scale {
+                    scale.apply(&mut primitive);
+                }
+                stack.last_mut().unwrap().insert_primitive(primitive);
+            }
             PaintOperation::StartLayer(bounds) => stack.last_mut().unwrap().push_layer(*bounds),
             PaintOperation::EndLayer => stack.last_mut().unwrap().pop_layer(),
         }

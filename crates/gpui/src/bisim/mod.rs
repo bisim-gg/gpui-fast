@@ -21,6 +21,7 @@
 
 pub(crate) mod baseline;
 pub(crate) mod bidi;
+pub(crate) mod center_scale;
 pub(crate) mod chips;
 pub(crate) mod decorations;
 pub(crate) mod direction;
