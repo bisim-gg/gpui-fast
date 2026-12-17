@@ -644,9 +644,18 @@ impl WgpuContext {
                 wgpu::DeviceType::VirtualGpu => 3,
                 wgpu::DeviceType::Cpu => 4,
             };
-            let backend_priority: u8 = match info.backend {
-                wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => 0,
-                _ => 1,
+            // Mesa's software Vulkan adapter can pass configuration but present
+            // only black frames on X11. Prefer GL for a Linux software device,
+            // keeping Vulkan as a fallback and the hardware ordering unchanged.
+            let backend_priority: u8 = if cfg!(target_os = "linux")
+                && info.device_type == wgpu::DeviceType::Cpu
+            {
+                u8::from(info.backend != wgpu::Backend::Gl)
+            } else {
+                match info.backend {
+                    wgpu::Backend::Vulkan | wgpu::Backend::Metal | wgpu::Backend::Dx12 => 0,
+                    _ => 1,
+                }
             };
 
             (
