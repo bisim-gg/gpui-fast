@@ -358,6 +358,19 @@ impl CosmicTextSystemState {
             fallbacks.cloned(),
         );
 
+        // The app's Persian theme uses a family marker understood by the
+        // Windows shaper. It isn't part of the font name in fontdb. Keep
+        // Inter for Latin and ASCII digits, and explicitly prefer the
+        // bundled Persian face over the distro's Arabic fallback in both
+        // locales. An explicit user fallback always takes precedence.
+        #[cfg(target_os = "linux")]
+        let name = name.strip_suffix(" +rtl-neutrals").unwrap_or(name);
+        #[cfg(target_os = "linux")]
+        let persian = (name == "Inter" && fallbacks.is_none())
+            .then(|| FontFallbacks::from_fonts(vec!["Vazirmatn".to_owned()]));
+        #[cfg(target_os = "linux")]
+        let fallbacks = fallbacks.or(persian.as_ref());
+
         // recurse with `fallbacks = None` so a fallback family cannot pull in
         // another chain. missing fallback families are dropped so a typo in
         // settings still lets the primary family load.
@@ -1255,6 +1268,63 @@ mod tests {
 
     fn fid(i: usize) -> FontId {
         FontId(i)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bisim_linux_uses_the_bundled_faces_for_both_languages() -> Result<()> {
+        let dir = std::env::var_os("BISIM_FONTS_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| "../../../desktop-native/crates/app/assets/fonts".into());
+        if !dir.is_dir() {
+            eprintln!("skipped: missing app fonts");
+            return Ok(());
+        }
+        let system = CosmicTextSystem::new_without_system_fonts("Inter");
+        let mut fonts = Vec::new();
+        for family in ["Vazirmatn", "Inter"] {
+            for weight in ["Regular", "Bold", "Black"] {
+                let file = dir
+                    .join(family.to_lowercase())
+                    .join(format!("{family}-{weight}.ttf"));
+                fonts.push(Cow::Owned(std::fs::read(file)?));
+            }
+        }
+        system.add_fonts(fonts)?;
+        for family in ["Inter", "Inter +rtl-neutrals"] {
+            for weight in [
+                gpui::FontWeight::NORMAL,
+                gpui::FontWeight::BOLD,
+                gpui::FontWeight::BLACK,
+            ] {
+                let request = Font {
+                    weight,
+                    ..gpui::font(family)
+                };
+                let font_id = system.font_id(&request)?;
+                for (text, expected) in [
+                    ("Bisim 0912", "Inter"),
+                    ("ورود", "Vazirmatn"),
+                    ("۱۲۳", "Vazirmatn"),
+                ] {
+                    let line = system.layout_line(
+                        text,
+                        gpui::px(20.),
+                        &[FontRun {
+                            len: text.len(),
+                            font_id,
+                        }],
+                    );
+                    assert!(!line.runs.is_empty());
+                    for run in line.runs {
+                        let face = system.0.read().font_match_properties(run.font_id).unwrap();
+                        assert_eq!(face.primary_family_name.as_ref(), expected);
+                        assert_eq!(face.weight.0, weight.0 as u16);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn chain(ids: &[usize]) -> SmallVec<[(FontId, SharedString); 4]> {
